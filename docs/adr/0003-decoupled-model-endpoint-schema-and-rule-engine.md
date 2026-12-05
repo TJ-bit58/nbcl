@@ -1,0 +1,3 @@
+# 解耦模型行为画像与端点能力覆盖层，采用 YAML + Markdown Frontmatter 声明式规则引擎
+
+我们决定将 `Model Profile`（绑定规范模型家族/权重、跨端点复用的行为特征与补偿规则）与 `Endpoint Capability Overlay`（按 `(Provider, Endpoint, Model ID)` 三元组记录的别名映射、协议裁剪差异及 `nbcl probe` 本地实测证据）彻底解耦，并通过三层配置优先级（`内置默认 < ~/.nbcl/ 用户全局 < <repo>/.nbcl/ 项目级 < CLI 参数`）合成运行态能力视图。文件格式采用“纯数据结构用 `.yaml` + `Behavior Rule` 正文用带 YAML Frontmatter 的 `.md`”，统一经 Zod 强校验并导出 JSON Schema 支撑编辑器补全；规则组合采用声明式条件匹配、`priority` 分层优先级、`conflict_group` 互斥消解与 `Host Profile` 显式去重（`already_covered_tags`），对 `Prompt Addendum` 体积默认实施软阈值提示（`1500 tokens`，仅诊断告警、不静默丢弃规则，除非显式开启 `strict_budget`），`Task Profile` 保留为可选隐形扩展槽（MVP 默认零感知）。该权衡既避免了同一模型在官方、OpenCode Go 与中转站下重复维护三套行为规则，又防止了硬截断意外吞掉关键规则，同时兼顾开源 PR 可读性与团队零密钥协同。

@@ -1,0 +1,3 @@
+# 采用正交 Native 增强 + 按需薄 Gateway 的双轨架构（与 CC Switch 互补共存）
+
+我们决定将 NBCL MVP 定位为与 CC Switch 互补共存的双轨架构，而非自建全功能多协议路由去替代 CC Switch。CC Switch v4.0+ 已成熟承载多供应商密钥托管、基础跨协议转换与本地路由（`:15721`）并保留宿主的 `hooks` 与独立规则文件，因此 NBCL 的默认层（`Native Integration`）通过 `nbcl install` 写入 CC Switch 绝不覆写的正交安全区（`~/.claude/rules/nbcl-*.md`、`settings.json` `hooks`、`~/.codex/hooks.json` 及独立 `$CODEX_HOME/nbcl.config.toml`），用户照常直接执行 `claude` / `codex` 即可无感获得模型感知的行为补偿与生命周期护栏；深度层（薄 `Gateway Integration`）仅在需要修补中转站/多端点硬伤（`zstd` 解压、OpenCode 会话头、多轮 `reasoning_content` 回填、流式 `input_json_delta` 净化与工具 Schema 容错、HTTP 200 流内错误拦截、SSE `ping` 保活）或执行 B/C 评测时通过进程级 `nbcl run claude` / `nbcl run codex` 临时串联上游，绝不覆写宿主持久 Base URL 或托管用户 API Key。

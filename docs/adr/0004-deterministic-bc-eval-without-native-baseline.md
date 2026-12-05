@@ -1,0 +1,3 @@
+# 采用无原生模型依赖的三档确定性 B/C 评测与双层合成故障夹具
+
+我们决定将 NBCL MVP 的质量验收建立在“同一外部模型启用 NBCL 前后对比（`B` 裸连基线 vs `C-native` vs `C-gateway`）”的确定性微任务基准之上，而非强制依赖闭源原生模型（A 组）在线跑分或引入 LLM-as-a-Judge 主观裁判。为确保本机已执行 `nbcl install` 时 B 组绝对零污染且不改动用户真实配置目录，采用按宿主双保险隔离（NBCL Hook 统一响应 `NBCL_DISABLED=1` 静默放行；Codex B 组禁用 hooks 且不加载 `-p nbcl`；Claude Code B 组通过临时 `CLAUDE_CONFIG_DIR` 拷贝排除 `rules/nbcl-*.md` 与 NBCL hooks），拒绝让 B 组绕行本地透明统计代理，改为直接解析双宿主无头结构化输出（Claude Code `stream-json` 与 Codex CLI `exec --json`）归一化为 `Normalized Eval Trace`。针对薄 Gateway 的中转站/协议修补价值，采用双层 `Synthetic Fault Fixture`（纯本地零费用 Mock Fault Server 跑 CI 协议回归 + 透明故障注入代理串联真实模型跑 `B vs C-gateway`），并以组合硬门槛与护栏（主指标提升 `>= 15pp`、回归率 `<= 10%`、额外 Token 增幅 `<= 25%`）作为 MVP 验收门禁。
