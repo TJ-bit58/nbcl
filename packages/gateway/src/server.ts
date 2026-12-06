@@ -1,12 +1,24 @@
 import http from 'node:http';
 import https from 'node:https';
 import type { AddressInfo } from 'node:net';
+import type { Readable } from 'node:stream';
+import zlib from 'node:zlib';
 import { decodeModelId, type HostId } from '@nbcl/adapters';
 import { loadProfiles, resolveProfiles, type ProfileSet, type Resolved } from '@nbcl/core';
 import { firstHeaderValue, parseRequestToIR, serializeIR, type CanonicalRequestIR } from './canonical-ir.js';
 import { normalizeRequest } from './normalizer.js';
 import { ReasoningStateStore, type ReasoningStateStoreOptions } from './reasoning-store.js';
 import { createResponseCapture } from './response-capture.js';
+import {
+  buildErrorPayload,
+  createSseSanitizer,
+  isSanitizableProtocol,
+  keepaliveWireFrame,
+  resolveSseSanitizationConfig,
+  type SanitizableProtocol,
+  type SseSanitizerOverrides,
+} from './sse-sanitizer.js';
+import { extractToolSchemas } from './tool-json-repair.js';
 import { decompressZstdRequestBody } from './zstd.js';
 
 export interface ThinGatewayOptions {
@@ -27,6 +39,8 @@ export interface ThinGatewayOptions {
   env?: NodeJS.ProcessEnv;
   /** Pure-memory LRU Reasoning State Store options (TTL, capacity caps, injectable clock). */
   reasoningStore?: ReasoningStateStoreOptions | ReasoningStateStore;
+  /** Optional SSE Sanitizer overrides (e.g. short keepaliveHeartbeatMs for deterministic tests). */
+  sseSanitizer?: SseSanitizerOverrides;
 }
 
 export interface ThinGateway {
@@ -123,6 +137,43 @@ function sendGatewayError(hostRes: http.ServerResponse, status: number, message:
   hostRes.end(payload);
 }
 
+function writeSseErrorAndEnd(
+  hostRes: http.ServerResponse,
+  protocol: SanitizableProtocol,
+  err: { type: string; code?: string; message: string },
+): void {
+  const { sseFrame } = buildErrorPayload(protocol, err);
+  if (!hostRes.writableEnded) {
+    hostRes.write(sseFrame);
+    hostRes.end();
+  }
+}
+
+function createDecompressedSseSource(
+  proxyRes: http.IncomingMessage,
+  encoding: string,
+): { supported: boolean; source: Readable } {
+  if (!encoding || encoding === 'identity') {
+    return { supported: true, source: proxyRes };
+  }
+  if (encoding === 'gzip' || encoding === 'x-gzip') {
+    const gunzip = zlib.createGunzip();
+    proxyRes.pipe(gunzip);
+    return { supported: true, source: gunzip };
+  }
+  if (encoding === 'deflate') {
+    const inflate = zlib.createInflate();
+    proxyRes.pipe(inflate);
+    return { supported: true, source: inflate };
+  }
+  if (encoding === 'br') {
+    const brotli = zlib.createBrotliDecompress();
+    proxyRes.pipe(brotli);
+    return { supported: true, source: brotli };
+  }
+  return { supported: false, source: proxyRes };
+}
+
 function readRequestBody(req: http.IncomingMessage): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
@@ -182,6 +233,7 @@ export async function createThinGateway(options: ThinGatewayOptions): Promise<Th
   const isHttps = upstreamParsed.protocol === 'https:';
   const transport = isHttps ? https : http;
   const upstreamPort = upstreamParsed.port ? Number(upstreamParsed.port) : isHttps ? 443 : 80;
+  const activeTimers = new Set<NodeJS.Timeout>();
 
   const server = http.createServer((req, hostRes) => {
     void (async () => {
@@ -242,6 +294,9 @@ export async function createThinGateway(options: ThinGatewayOptions): Promise<Th
         resolved,
         reasoningStore,
       });
+      const toolSchemas = extractToolSchemas(ir.protocol, ir.rawBody);
+      const sseConfig = resolveSseSanitizationConfig(resolved, options.sseSanitizer);
+      const sanitizableProto = isSanitizableProtocol(ir.protocol) ? ir.protocol : null;
       const outboundBytes = serializeIR(ir);
 
       const outHeaders: http.OutgoingHttpHeaders = { ...ir.headers };
@@ -252,6 +307,55 @@ export async function createThinGateway(options: ThinGatewayOptions): Promise<Th
       outHeaders.host = upstreamParsed.host;
 
       const targetPath = joinUpstreamPath(upstreamParsed.pathname, ir.path, upstreamParsed.search);
+
+      let sseStreamOpened = false;
+      let responseFinalized = false;
+      let silenceTimer: NodeJS.Timeout | null = null;
+      let activeDecompressor: Readable | null = null;
+      let sseHeadersTemplate: http.OutgoingHttpHeaders = {
+        'content-type': 'text/event-stream; charset=utf-8',
+        'cache-control': 'no-cache',
+        'x-accel-buffering': 'no',
+      };
+
+      const clearSilenceTimer = (): void => {
+        if (silenceTimer !== null) {
+          clearTimeout(silenceTimer);
+          activeTimers.delete(silenceTimer);
+          silenceTimer = null;
+        }
+      };
+
+      const ensureSseOpen = (): void => {
+        if (sseStreamOpened || hostRes.headersSent || responseFinalized) return;
+        sseStreamOpened = true;
+        hostRes.writeHead(200, sseHeadersTemplate);
+      };
+
+      // Reset silence timer strictly on downstream host activity (writeSse / keepalive)
+      // so slow TTFB after headers or long buffered tool blocks still receive heartbeats.
+      const resetSilenceTimer = (): void => {
+        clearSilenceTimer();
+        if (!sanitizableProto || sseConfig.keepaliveHeartbeatMs <= 0 || responseFinalized || hostRes.writableEnded) {
+          return;
+        }
+        const timer = setTimeout(() => {
+          activeTimers.delete(timer);
+          if (silenceTimer === timer) silenceTimer = null;
+          if (responseFinalized || hostRes.writableEnded) return;
+          ensureSseOpen();
+          if (!hostRes.writableEnded) {
+            hostRes.write(keepaliveWireFrame(sanitizableProto));
+          }
+          resetSilenceTimer();
+        }, sseConfig.keepaliveHeartbeatMs);
+        silenceTimer = timer;
+        activeTimers.add(timer);
+      };
+
+      const ensureSilenceTimerRunning = (): void => {
+        if (silenceTimer === null) resetSilenceTimer();
+      };
 
       const proxyReq = transport.request(
         {
@@ -271,10 +375,142 @@ export async function createThinGateway(options: ThinGatewayOptions): Promise<Th
             resHeaders[k] = v;
           }
 
+          const resContentType = (firstHeaderValue(proxyRes.headers, 'content-type') ?? '').toLowerCase();
+          const isSseResponse =
+            statusCode >= 200 && statusCode < 300 && resContentType.includes('text/event-stream');
+          const resEnc = (firstHeaderValue(proxyRes.headers, 'content-encoding') ?? '').toLowerCase();
+          const decompressed = sanitizableProto && isSseResponse ? createDecompressedSseSource(proxyRes, resEnc) : null;
+
+          if (sanitizableProto && isSseResponse && decompressed?.supported) {
+            const cleanSseHeaders: http.OutgoingHttpHeaders = {};
+            for (const [k, v] of Object.entries(resHeaders)) {
+              const lower = k.toLowerCase();
+              if (lower === 'content-length' || lower === 'content-encoding') continue;
+              cleanSseHeaders[k] = v;
+            }
+            if (!cleanSseHeaders['cache-control']) cleanSseHeaders['cache-control'] = 'no-cache';
+            sseHeadersTemplate = cleanSseHeaders;
+
+            const source = decompressed.source;
+            if (source !== proxyRes) activeDecompressor = source;
+            let sourcePaused = false;
+
+            const sanitizer = createSseSanitizer({
+              protocol: sanitizableProto,
+              config: sseConfig,
+              toolSchemas,
+              sessionKey: normActions.effectiveSessionKey,
+              reasoningStore,
+              sink: {
+                ensureStreamOpen: ensureSseOpen,
+                isStreamOpen: () => sseStreamOpened || hostRes.headersSent,
+                writeSse(chunk: string) {
+                  if (hostRes.writableEnded) return;
+                  resetSilenceTimer();
+                  const ok = hostRes.write(chunk);
+                  if (!ok && !sourcePaused) {
+                    sourcePaused = true;
+                    source.pause();
+                    hostRes.once('drain', () => {
+                      sourcePaused = false;
+                      source.resume();
+                    });
+                  }
+                },
+                sendHttpError(status: number, body: Record<string, unknown>) {
+                  clearSilenceTimer();
+                  responseFinalized = true;
+                  if (!hostRes.headersSent) {
+                    const payload = JSON.stringify(body);
+                    hostRes.writeHead(status, {
+                      'content-type': 'application/json',
+                      'content-length': String(Buffer.byteLength(payload)),
+                    });
+                    hostRes.end(payload);
+                  } else if (!hostRes.writableEnded) {
+                    hostRes.end();
+                  }
+                },
+                endStream() {
+                  clearSilenceTimer();
+                  responseFinalized = true;
+                  if (!hostRes.writableEnded) {
+                    hostRes.end();
+                  }
+                },
+                abortUpstream() {
+                  if (activeDecompressor) {
+                    activeDecompressor.destroy();
+                    activeDecompressor = null;
+                  }
+                  proxyRes.destroy();
+                  proxyReq.destroy();
+                },
+              },
+            });
+
+            // Start silence timer if not already running (preserve pre-header elapsed time!)
+            ensureSilenceTimerRunning();
+
+            source.on('data', (chunk: Buffer) => {
+              if (sanitizer.terminated) return;
+              sanitizer.onChunk(chunk);
+            });
+            source.on('end', () => {
+              clearSilenceTimer();
+              sanitizer.onEnd();
+            });
+            source.on('error', (err) => {
+              clearSilenceTimer();
+              sanitizer.onUpstreamError(err.message);
+            });
+            if (source !== proxyRes) {
+              proxyRes.on('error', (err) => {
+                clearSilenceTimer();
+                sanitizer.onUpstreamError(err.message);
+              });
+            }
+            return;
+          }
+
+          clearSilenceTimer();
+
+          // If a pre-header keepalive already opened an SSE stream, convert non-2xx/non-SSE upstream response into SSE error
+          if (sseStreamOpened && sanitizableProto) {
+            const errChunks: Buffer[] = [];
+            let totalErrBytes = 0;
+            proxyRes.on('data', (c: Buffer) => {
+              if (totalErrBytes < 65536) {
+                errChunks.push(c);
+                totalErrBytes += c.byteLength;
+              }
+            });
+            proxyRes.on('end', () => {
+              if (responseFinalized) return;
+              responseFinalized = true;
+              const rawText = Buffer.concat(errChunks).toString('utf8').trim();
+              writeSseErrorAndEnd(hostRes, sanitizableProto, {
+                type: 'api_error',
+                code: String(statusCode),
+                message: rawText || `Upstream returned HTTP ${statusCode}`,
+              });
+            });
+            proxyRes.on('error', (err) => {
+              if (responseFinalized) return;
+              responseFinalized = true;
+              writeSseErrorAndEnd(hostRes, sanitizableProto, {
+                type: 'api_error',
+                code: 'upstream_error',
+                message: err.message,
+              });
+            });
+            return;
+          }
+
           const capture = createResponseCapture({
             protocol: ir.protocol,
             statusCode,
-            contentType: firstHeaderValue(proxyRes.headers, 'content-type') ?? '',
+            contentType: resContentType,
             contentEncoding: firstHeaderValue(proxyRes.headers, 'content-encoding'),
             sessionKey: normActions.effectiveSessionKey,
             store: reasoningStore,
@@ -293,12 +529,14 @@ export async function createThinGateway(options: ThinGatewayOptions): Promise<Th
           });
           proxyRes.on('end', () => {
             capture.onEnd();
+            responseFinalized = true;
             if (!hostRes.writableEnded) {
               hostRes.end();
             }
           });
           proxyRes.on('error', () => {
             capture.onEnd();
+            responseFinalized = true;
             if (!hostRes.writableEnded) {
               hostRes.end();
             }
@@ -307,12 +545,29 @@ export async function createThinGateway(options: ThinGatewayOptions): Promise<Th
       );
 
       proxyReq.on('error', (err) => {
+        clearSilenceTimer();
+        if (responseFinalized) return;
+        responseFinalized = true;
+        if (sseStreamOpened && sanitizableProto) {
+          writeSseErrorAndEnd(hostRes, sanitizableProto, {
+            type: 'api_error',
+            code: 'upstream_error',
+            message: `Upstream request failed: ${err.message}`,
+          });
+          return;
+        }
         sendGatewayError(hostRes, 502, `Upstream request failed: ${err.message}`);
       });
 
       // Use hostRes 'close' (not req 'close', which fires on body completion in Node 20/22)
       hostRes.on('close', () => {
+        clearSilenceTimer();
         if (!hostRes.writableEnded) {
+          responseFinalized = true;
+          if (activeDecompressor) {
+            activeDecompressor.destroy();
+            activeDecompressor = null;
+          }
           proxyReq.destroy();
         }
       });
@@ -321,6 +576,11 @@ export async function createThinGateway(options: ThinGatewayOptions): Promise<Th
         proxyReq.write(outboundBytes);
       }
       proxyReq.end();
+
+      // Start pre-header keepalive silence timer for slow-thinking streaming requests
+      if (sanitizableProto && ir.stream && sseConfig.keepaliveHeartbeatMs > 0) {
+        resetSilenceTimer();
+      }
     })();
   });
 
@@ -342,6 +602,8 @@ export async function createThinGateway(options: ThinGatewayOptions): Promise<Th
     upstreamUrl: options.upstreamUrl,
     reasoningStore,
     close() {
+      for (const t of activeTimers) clearTimeout(t);
+      activeTimers.clear();
       reasoningStore.clear();
       if (closed) return Promise.resolve();
       closed = true;

@@ -1,6 +1,7 @@
 import zlib from 'node:zlib';
 import { extractResponsesToolCallId, type GatewayProtocol } from './canonical-ir.js';
 import type { ReasoningArtifact, ReasoningStateStore } from './reasoning-store.js';
+import { parseJsonObject, SseFramer } from './sse-framer.js';
 import { decompressZstd } from './zstd.js';
 
 export interface ResponseCapture {
@@ -19,49 +20,26 @@ const NOOP_CAPTURE: ResponseCapture = {
 
 const MAX_CAPTURE_BUFFER_BYTES = 8 * 1024 * 1024;
 
-function parseJsonObject(text: string): Record<string, unknown> | null {
-  try {
-    const parsed: unknown = JSON.parse(text);
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : null;
-  } catch {
-    return null;
-  }
-}
-
 function createSseFrameCapture(
   onEventData: (data: Record<string, unknown>) => void,
   onFinalize: () => void,
 ): ResponseCapture {
-  let buffer = '';
+  const framer = new SseFramer();
 
-  const processFrame = (frame: string): void => {
-    const dataLines: string[] = [];
-    for (const rawLine of frame.split(/\r?\n/)) {
-      if (rawLine.startsWith('data:')) {
-        dataLines.push(rawLine.slice(5).trimStart());
-      }
+  const dispatch = (frames: ReturnType<SseFramer['push']>): void => {
+    for (const frame of frames) {
+      if (!frame.hasData || !frame.data || frame.data === '[DONE]') continue;
+      const data = parseJsonObject(frame.data);
+      if (data) onEventData(data);
     }
-    if (dataLines.length === 0) return;
-    const dataStr = dataLines.join('\n');
-    if (!dataStr || dataStr === '[DONE]') return;
-    const data = parseJsonObject(dataStr);
-    if (data) onEventData(data);
   };
 
   return {
     onChunk(chunk: Buffer) {
-      buffer += chunk.toString('utf8');
-      const parts = buffer.split(/\r?\n\r?\n/);
-      buffer = parts.pop() ?? '';
-      for (const part of parts) {
-        if (part.trim()) processFrame(part);
-      }
+      dispatch(framer.push(chunk));
     },
     onEnd() {
-      if (buffer.trim()) processFrame(buffer);
-      buffer = '';
+      dispatch(framer.flush());
       onFinalize();
     },
   };

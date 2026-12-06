@@ -2,6 +2,8 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { detectGatewayProtocol } from './canonical-ir.js';
 import { isGenericUserAgent } from './normalizer.js';
+import { formatSseFrame } from './sse-framer.js';
+import type { SanitizableProtocol } from './sse-sanitizer.js';
 
 export interface RecordedFaultRequest {
   method: string;
@@ -11,6 +13,19 @@ export interface RecordedFaultRequest {
   rawText: string;
   body: Record<string, unknown> | null;
 }
+
+export type MockSseFault =
+  | { kind: 'sparse-indices'; indices?: number[] }
+  | { kind: 'http200-error-before-first-byte'; errorStatus?: number; errorMessage?: string }
+  | { kind: 'http200-raw-json-error'; errorStatus?: number; errorMessage?: string }
+  | { kind: 'http200-error-mid-stream'; errorMessage?: string }
+  | { kind: 'premature-eof-before-first-byte' }
+  | { kind: 'premature-eof-mid-stream' }
+  | { kind: 'slow-thinking'; preHeaderDelayMs?: number; midStreamDelayMs?: number }
+  | { kind: 'think-tag-pollution'; includeToolUse?: boolean }
+  | { kind: 'tool-repairable-args' }
+  | { kind: 'tool-truncated-json' }
+  | { kind: 'tool-missing-required' };
 
 export interface MockFaultRules {
   /** Return 400 if upstream receives Content-Encoding: zstd (gateway failed to decompress/strip). */
@@ -37,6 +52,8 @@ export interface MockFaultRules {
   turn1Mode?: 'json' | 'sse';
   /** Emit reasoning_content field on Turn 1 Anthropic/hybrid JSON responses instead of thinking block. */
   emitReasoningContentField?: boolean;
+  /** Layer 1 SSE Sanitizer fault injection scenario (Anthropic Messages & OpenAI Responses). */
+  sseFault?: MockSseFault;
   /** Custom handler hook for future Layer 1 fault scenarios (e.g. Ticket 07 SSE sanitizer faults). */
   customHandler?: (
     req: RecordedFaultRequest,
@@ -259,14 +276,278 @@ function writeResponsesTurn1Sse(res: http.ServerResponse, model: string): void {
   res.end();
 }
 
+function writeSseEvent(res: http.ServerResponse, event: string | undefined, data: Record<string, unknown>): void {
+  if (res.writableEnded) return;
+  res.write(formatSseFrame(event, data));
+}
+
+function handleSseFaultScenario(
+  fault: MockSseFault,
+  protocol: SanitizableProtocol,
+  model: string,
+  res: http.ServerResponse,
+  timers: Set<NodeJS.Timeout>,
+): void {
+  const isAnthropic = protocol === 'anthropic-messages';
+
+  const schedule = (ms: number, fn: () => void): void => {
+    const t = setTimeout(() => {
+      timers.delete(t);
+      if (!res.writableEnded) fn();
+    }, ms);
+    timers.add(t);
+  };
+
+  if (fault.kind === 'http200-error-before-first-byte') {
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+    writeSseEvent(res, undefined, {
+      error: {
+        type: 'overloaded_error',
+        status: fault.errorStatus ?? 503,
+        message: fault.errorMessage ?? 'Upstream relay error inside HTTP 200 stream',
+      },
+    });
+    res.end();
+    return;
+  }
+
+  if (fault.kind === 'http200-raw-json-error') {
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+    res.end(
+      JSON.stringify({
+        error: {
+          type: 'rate_limit_error',
+          code: fault.errorStatus ?? 429,
+          message: fault.errorMessage ?? 'Raw JSON error inside text/event-stream',
+        },
+      }),
+    );
+    return;
+  }
+
+  if (fault.kind === 'premature-eof-before-first-byte') {
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+    res.end();
+    return;
+  }
+
+  if (fault.kind === 'http200-error-mid-stream') {
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+    if (isAnthropic) {
+      writeSseEvent(res, 'message_start', { type: 'message_start', message: { id: 'msg_err_mid', model } });
+      writeSseEvent(res, 'content_block_start', { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } });
+      writeSseEvent(res, 'content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'partial ' } });
+    } else {
+      writeSseEvent(res, 'response.created', { type: 'response.created', response: { id: 'resp_err_mid', model, status: 'in_progress' } });
+      writeSseEvent(res, 'response.output_text.delta', { type: 'response.output_text.delta', output_index: 0, item_id: 'msg_mid', delta: 'partial ' });
+    }
+    writeSseEvent(res, undefined, {
+      error: { type: 'server_error', message: fault.errorMessage ?? 'Mid-stream error' },
+    });
+    res.end();
+    return;
+  }
+
+  if (fault.kind === 'premature-eof-mid-stream') {
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+    if (isAnthropic) {
+      writeSseEvent(res, 'message_start', { type: 'message_start', message: { id: 'msg_eof_mid', model } });
+      writeSseEvent(res, 'content_block_start', { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } });
+      writeSseEvent(res, 'content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'incomplete' } });
+    } else {
+      writeSseEvent(res, 'response.created', { type: 'response.created', response: { id: 'resp_eof_mid', model, status: 'in_progress' } });
+      writeSseEvent(res, 'response.output_text.delta', { type: 'response.output_text.delta', output_index: 0, item_id: 'msg_eof', delta: 'incomplete' });
+    }
+    res.end();
+    return;
+  }
+
+  if (fault.kind === 'slow-thinking') {
+    const preDelay = fault.preHeaderDelayMs ?? 100;
+    const midDelay = fault.midStreamDelayMs ?? 100;
+    schedule(preDelay, () => {
+      res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+      if (isAnthropic) {
+        writeSseEvent(res, 'message_start', { type: 'message_start', message: { id: 'msg_slow', model } });
+        writeSseEvent(res, 'content_block_start', { type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '' } });
+        writeSseEvent(res, 'content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'part 1' } });
+        schedule(midDelay, () => {
+          writeSseEvent(res, 'content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: ' part 2' } });
+          writeSseEvent(res, 'content_block_stop', { type: 'content_block_stop', index: 0 });
+          writeSseEvent(res, 'message_stop', { type: 'message_stop' });
+          res.end();
+        });
+      } else {
+        writeSseEvent(res, 'response.created', { type: 'response.created', response: { id: 'resp_slow', model, status: 'in_progress' } });
+        writeSseEvent(res, 'response.reasoning_text.delta', { type: 'response.reasoning_text.delta', output_index: 0, item_id: 'rs_slow', delta: 'part 1' });
+        schedule(midDelay, () => {
+          writeSseEvent(res, 'response.reasoning_text.delta', { type: 'response.reasoning_text.delta', output_index: 0, item_id: 'rs_slow', delta: ' part 2' });
+          writeSseEvent(res, 'response.completed', { type: 'response.completed', response: { id: 'resp_slow', model, status: 'completed', output: [] } });
+          res.end();
+        });
+      }
+    });
+    return;
+  }
+
+  res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+
+  if (fault.kind === 'sparse-indices') {
+    const idx = fault.indices ?? [0, 5, 9];
+    const i0 = idx[0] ?? 0;
+    const i1 = idx[1] ?? 5;
+    const i2 = idx[2] ?? 9;
+    if (isAnthropic) {
+      writeSseEvent(res, 'message_start', { type: 'message_start', message: { id: 'msg_sparse', model } });
+      writeSseEvent(res, 'content_block_start', { type: 'content_block_start', index: i0, content_block: { type: 'thinking', thinking: '' } });
+      writeSseEvent(res, 'content_block_delta', { type: 'content_block_delta', index: i0, delta: { type: 'thinking_delta', thinking: 'plan' } });
+      writeSseEvent(res, 'content_block_stop', { type: 'content_block_stop', index: i0 });
+      writeSseEvent(res, 'content_block_start', { type: 'content_block_start', index: i1, content_block: { type: 'text', text: '' } });
+      writeSseEvent(res, 'content_block_delta', { type: 'content_block_delta', index: i1, delta: { type: 'text_delta', text: 'hello' } });
+      writeSseEvent(res, 'content_block_stop', { type: 'content_block_stop', index: i1 });
+      writeSseEvent(res, 'content_block_start', { type: 'content_block_start', index: i2, content_block: { type: 'tool_use', id: 'toolu_sparse_1', name: 'read_file', input: {} } });
+      writeSseEvent(res, 'content_block_delta', { type: 'content_block_delta', index: i2, delta: { type: 'input_json_delta', partial_json: '{"path":"a.ts"}' } });
+      writeSseEvent(res, 'content_block_stop', { type: 'content_block_stop', index: i2 });
+      writeSseEvent(res, 'message_stop', { type: 'message_stop' });
+    } else {
+      const rs = { id: 'rs_sparse', type: 'reasoning', content: [{ type: 'reasoning_text', text: 'plan' }] };
+      const fc = { id: 'fc_sparse', type: 'function_call', call_id: 'call_sparse', name: 'read_file', arguments: '{"path":"a.ts"}', status: 'completed' };
+      writeSseEvent(res, 'response.created', { type: 'response.created', response: { id: 'resp_sparse', model, status: 'in_progress' } });
+      writeSseEvent(res, 'response.output_item.added', { type: 'response.output_item.added', output_index: i0, item: { id: 'rs_sparse', type: 'reasoning', content: [] } });
+      writeSseEvent(res, 'response.reasoning_text.delta', { type: 'response.reasoning_text.delta', output_index: i0, item_id: 'rs_sparse', delta: 'plan' });
+      writeSseEvent(res, 'response.output_item.done', { type: 'response.output_item.done', output_index: i0, item: rs });
+      writeSseEvent(res, 'response.output_item.added', { type: 'response.output_item.added', output_index: i1, item: { id: 'fc_sparse', type: 'function_call', call_id: 'call_sparse', name: 'read_file', arguments: '' } });
+      writeSseEvent(res, 'response.function_call_arguments.delta', { type: 'response.function_call_arguments.delta', output_index: i1, item_id: 'fc_sparse', delta: '{"path":"a.ts"}' });
+      writeSseEvent(res, 'response.output_item.done', { type: 'response.output_item.done', output_index: i1, item: fc });
+      writeSseEvent(res, 'response.completed', { type: 'response.completed', response: { id: 'resp_sparse', model, status: 'completed', output: [rs, fc] } });
+    }
+    res.end();
+    return;
+  }
+
+  if (fault.kind === 'think-tag-pollution') {
+    const chunks = ['<th', 'ink>Inspecting file before calling tool.</th', 'ink>Opening src/index.ts now.'];
+    const fullPolluted = chunks.join('');
+    if (isAnthropic) {
+      writeSseEvent(res, 'message_start', { type: 'message_start', message: { id: 'msg_think_polluted', model } });
+      writeSseEvent(res, 'content_block_start', { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } });
+      for (const c of chunks) {
+        writeSseEvent(res, 'content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: c } });
+      }
+      writeSseEvent(res, 'content_block_stop', { type: 'content_block_stop', index: 0 });
+      if (fault.includeToolUse) {
+        writeSseEvent(res, 'content_block_start', {
+          type: 'content_block_start',
+          index: 1,
+          content_block: { type: 'tool_use', id: 'toolu_think_split_1', name: 'read_file', input: {} },
+        });
+        writeSseEvent(res, 'content_block_delta', {
+          type: 'content_block_delta',
+          index: 1,
+          delta: { type: 'input_json_delta', partial_json: '{"path":"src/index.ts"}' },
+        });
+        writeSseEvent(res, 'content_block_stop', { type: 'content_block_stop', index: 1 });
+      }
+      writeSseEvent(res, 'message_stop', { type: 'message_stop' });
+    } else {
+      const msgItem = { id: 'msg_resp_think', type: 'message', role: 'assistant', content: [{ type: 'output_text', text: fullPolluted }] };
+      const fcItem = { id: 'fc_resp_think', type: 'function_call', call_id: 'call_think_split_1', name: 'read_file', arguments: '{"path":"src/index.ts"}', status: 'completed' };
+      writeSseEvent(res, 'response.created', { type: 'response.created', response: { id: 'resp_think_polluted', model, status: 'in_progress' } });
+      writeSseEvent(res, 'response.output_item.added', { type: 'response.output_item.added', output_index: 0, item: { id: 'msg_resp_think', type: 'message', role: 'assistant', content: [] } });
+      for (const c of chunks) {
+        writeSseEvent(res, 'response.output_text.delta', { type: 'response.output_text.delta', output_index: 0, item_id: 'msg_resp_think', content_index: 0, delta: c });
+      }
+      writeSseEvent(res, 'response.output_text.done', { type: 'response.output_text.done', output_index: 0, item_id: 'msg_resp_think', content_index: 0, text: fullPolluted });
+      writeSseEvent(res, 'response.output_item.done', { type: 'response.output_item.done', output_index: 0, item: msgItem });
+      const outputItems: Record<string, unknown>[] = [msgItem];
+      if (fault.includeToolUse) {
+        writeSseEvent(res, 'response.output_item.added', { type: 'response.output_item.added', output_index: 1, item: { id: 'fc_resp_think', type: 'function_call', call_id: 'call_think_split_1', name: 'read_file', arguments: '' } });
+        writeSseEvent(res, 'response.function_call_arguments.delta', { type: 'response.function_call_arguments.delta', output_index: 1, item_id: 'fc_resp_think', delta: '{"path":"src/index.ts"}' });
+        writeSseEvent(res, 'response.output_item.done', { type: 'response.output_item.done', output_index: 1, item: fcItem });
+        outputItems.push(fcItem);
+      }
+      writeSseEvent(res, 'response.completed', { type: 'response.completed', response: { id: 'resp_think_polluted', model, status: 'completed', output: outputItems } });
+    }
+    res.end();
+    return;
+  }
+
+  if (fault.kind === 'tool-repairable-args') {
+    const p1 = '{"path":"src/index.ts",';
+    const p2 = '"limit":"10","recursive":"true",}';
+    const raw = p1 + p2;
+    if (isAnthropic) {
+      writeSseEvent(res, 'message_start', { type: 'message_start', message: { id: 'msg_repair', model } });
+      writeSseEvent(res, 'content_block_start', { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'toolu_repair_1', name: 'read_file', input: {} } });
+      writeSseEvent(res, 'content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: p1 } });
+      writeSseEvent(res, 'content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: p2 } });
+      writeSseEvent(res, 'content_block_stop', { type: 'content_block_stop', index: 0 });
+      writeSseEvent(res, 'message_stop', { type: 'message_stop' });
+    } else {
+      const fc = { id: 'fc_repair_1', type: 'function_call', call_id: 'call_repair_1', name: 'read_file', arguments: raw, status: 'completed' };
+      writeSseEvent(res, 'response.created', { type: 'response.created', response: { id: 'resp_repair', model, status: 'in_progress' } });
+      writeSseEvent(res, 'response.output_item.added', { type: 'response.output_item.added', output_index: 0, item: { id: 'fc_repair_1', type: 'function_call', call_id: 'call_repair_1', name: 'read_file', arguments: '' } });
+      writeSseEvent(res, 'response.function_call_arguments.delta', { type: 'response.function_call_arguments.delta', output_index: 0, item_id: 'fc_repair_1', delta: p1 });
+      writeSseEvent(res, 'response.function_call_arguments.delta', { type: 'response.function_call_arguments.delta', output_index: 0, item_id: 'fc_repair_1', delta: p2 });
+      writeSseEvent(res, 'response.function_call_arguments.done', { type: 'response.function_call_arguments.done', output_index: 0, item_id: 'fc_repair_1', arguments: raw });
+      writeSseEvent(res, 'response.output_item.done', { type: 'response.output_item.done', output_index: 0, item: fc });
+      writeSseEvent(res, 'response.completed', { type: 'response.completed', response: { id: 'resp_repair', model, status: 'completed', output: [fc] } });
+    }
+    res.end();
+    return;
+  }
+
+  if (fault.kind === 'tool-truncated-json') {
+    const truncated = '{"path":"src/index.ts';
+    if (isAnthropic) {
+      writeSseEvent(res, 'message_start', { type: 'message_start', message: { id: 'msg_trunc', model } });
+      writeSseEvent(res, 'content_block_start', { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'toolu_trunc_1', name: 'read_file', input: {} } });
+      writeSseEvent(res, 'content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: truncated } });
+      writeSseEvent(res, 'content_block_stop', { type: 'content_block_stop', index: 0 });
+      writeSseEvent(res, 'message_stop', { type: 'message_stop' });
+    } else {
+      const fc = { id: 'fc_trunc_1', type: 'function_call', call_id: 'call_trunc_1', name: 'read_file', arguments: truncated, status: 'completed' };
+      writeSseEvent(res, 'response.created', { type: 'response.created', response: { id: 'resp_trunc', model, status: 'in_progress' } });
+      writeSseEvent(res, 'response.output_item.added', { type: 'response.output_item.added', output_index: 0, item: { id: 'fc_trunc_1', type: 'function_call', call_id: 'call_trunc_1', name: 'read_file', arguments: '' } });
+      writeSseEvent(res, 'response.function_call_arguments.delta', { type: 'response.function_call_arguments.delta', output_index: 0, item_id: 'fc_trunc_1', delta: truncated });
+      writeSseEvent(res, 'response.output_item.done', { type: 'response.output_item.done', output_index: 0, item: fc });
+      writeSseEvent(res, 'response.completed', { type: 'response.completed', response: { id: 'resp_trunc', model, status: 'completed', output: [fc] } });
+    }
+    res.end();
+    return;
+  }
+
+  if (fault.kind === 'tool-missing-required') {
+    const missingReq = '{"limit":10}';
+    if (isAnthropic) {
+      writeSseEvent(res, 'message_start', { type: 'message_start', message: { id: 'msg_missing_req', model } });
+      writeSseEvent(res, 'content_block_start', { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'toolu_missing_req_1', name: 'read_file', input: {} } });
+      writeSseEvent(res, 'content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: missingReq } });
+      writeSseEvent(res, 'content_block_stop', { type: 'content_block_stop', index: 0 });
+      writeSseEvent(res, 'message_stop', { type: 'message_stop' });
+    } else {
+      const fc = { id: 'fc_missing_req_1', type: 'function_call', call_id: 'call_missing_req_1', name: 'read_file', arguments: missingReq, status: 'completed' };
+      writeSseEvent(res, 'response.created', { type: 'response.created', response: { id: 'resp_missing_req', model, status: 'in_progress' } });
+      writeSseEvent(res, 'response.output_item.added', { type: 'response.output_item.added', output_index: 0, item: { id: 'fc_missing_req_1', type: 'function_call', call_id: 'call_missing_req_1', name: 'read_file', arguments: '' } });
+      writeSseEvent(res, 'response.function_call_arguments.delta', { type: 'response.function_call_arguments.delta', output_index: 0, item_id: 'fc_missing_req_1', delta: missingReq });
+      writeSseEvent(res, 'response.output_item.done', { type: 'response.output_item.done', output_index: 0, item: fc });
+      writeSseEvent(res, 'response.completed', { type: 'response.completed', response: { id: 'resp_missing_req', model, status: 'completed', output: [fc] } });
+    }
+    res.end();
+    return;
+  }
+}
+
 /**
  * Layer 1 zero-cost local Mock Fault Server for Seam 3 end-to-end Thin Gateway testing.
  * Simulates real upstream protocol validation & fault modes (zstd rejection, header leak checks,
- * OpenCode Go session/UA enforcement, DeepSeek thinking replay 400s, tool_choice/custom-tool rejections).
+ * OpenCode Go session/UA enforcement, DeepSeek thinking replay 400s, tool_choice/custom-tool rejections,
+ * and SSE Sanitizer fault scripts).
  */
 export async function startMockFaultServer(initialRules: MockFaultRules = {}): Promise<MockFaultServer> {
   const requests: RecordedFaultRequest[] = [];
   const rules: MockFaultRules = { ...initialRules };
+  const activeTimers = new Set<NodeJS.Timeout>();
 
   const server = http.createServer((req, res) => {
     const chunks: Buffer[] = [];
@@ -398,6 +679,17 @@ export async function startMockFaultServer(initialRules: MockFaultRules = {}): P
       const model = typeof body?.model === 'string' ? body.model : 'mock-model';
       const sig = rules.expectedThinkingSignature ?? 'sig_fault_abc123';
 
+      if (rules.sseFault && (isAnthropic || isResponses)) {
+        handleSseFaultScenario(
+          rules.sseFault,
+          isAnthropic ? 'anthropic-messages' : 'openai-responses',
+          model,
+          res,
+          activeTimers,
+        );
+        return;
+      }
+
       if (isAnthropic && body) {
         if (rules.requireReasoningOnToolReplay && hasAnthropicToolResult(body)) {
           const check = validateAnthropicReasoning(body, rules.expectedThinkingSignature);
@@ -523,7 +815,10 @@ export async function startMockFaultServer(initialRules: MockFaultRules = {}): P
       requests.length = 0;
     },
     close() {
+      for (const t of activeTimers) clearTimeout(t);
+      activeTimers.clear();
       return new Promise<void>((resolve, reject) => {
+        server.closeAllConnections?.();
         server.close((err) => (err ? reject(err) : resolve()));
       });
     },
