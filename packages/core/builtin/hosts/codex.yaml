@@ -1,0 +1,4 @@
+id: codex
+name: Codex CLI
+protocol: openai-responses
+already_covered_tags: [scope-boundary]

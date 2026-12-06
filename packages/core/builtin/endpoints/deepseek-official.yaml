@@ -1,0 +1,6 @@
+provider: deepseek
+endpoint: official
+model_id: deepseek-v4.1-flash
+canonical_model: deepseek
+capabilities:
+  tool_schema_strict: supported

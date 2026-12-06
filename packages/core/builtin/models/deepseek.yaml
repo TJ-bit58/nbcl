@@ -1,0 +1,7 @@
+id: deepseek
+family: deepseek
+aliases: [deepseek-chat, deepseek-v4.1-flash, deepseek-v4-flash]
+capabilities:
+  thinking: supported
+  reasoning_replay: partial
+  tool_schema_strict: supported

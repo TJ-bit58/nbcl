@@ -1,0 +1,4 @@
+id: claude
+name: Claude Code
+protocol: anthropic-messages
+already_covered_tags: [read-before-edit]

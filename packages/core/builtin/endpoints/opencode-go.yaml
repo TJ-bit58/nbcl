@@ -1,0 +1,7 @@
+provider: opencode
+endpoint: opencode-go
+model_id: deepseek-v4-flash
+canonical_model: deepseek
+capabilities:
+  tool_schema_strict: partial
+required_headers: [x-opencode-session]

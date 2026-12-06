@@ -1,0 +1,16 @@
+{
+  "name": "nbcl-workspace",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=20.19.5" },
+  "scripts": {
+    "build": "pnpm -r build",
+    "typecheck": "pnpm -r exec tsc --noEmit -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.0",
+    "typescript": "^5.6.0",
+    "vitest": "^2.1.0"
+  }
+}
