@@ -1,0 +1,203 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://nbcl.dev/schemas/endpoint-overlay.schema.json",
+  "title": "NBCL Endpoint Capability Overlay",
+  "description": "Endpoint Capability Overlay defining alias mapping, required headers, protocol quirks, and SSE sanitization.",
+  "type": "object",
+  "properties": {
+    "provider": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Upstream provider identifier."
+    },
+    "endpoint": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Endpoint preset identifier."
+    },
+    "base_url": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Canonical base URL for this endpoint."
+    },
+    "protocols": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "default": [],
+      "description": "Supported wire protocols exposed by this endpoint."
+    },
+    "model_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Model ID on this endpoint, or \"*\" for an endpoint-wide default overlay."
+    },
+    "canonical_model": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Canonical Model Profile id, or \"*\" when inherited from requested model."
+    },
+    "capabilities": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string",
+        "enum": [
+          "supported",
+          "partial",
+          "unsupported",
+          "unknown"
+        ],
+        "description": "Measured or declared capability support level."
+      },
+      "propertyNames": {
+        "type": "string",
+        "minLength": 1
+      },
+      "default": {},
+      "description": "Endpoint-level capability overrides."
+    },
+    "required_headers": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "default": [],
+      "description": "HTTP headers required or preserved by this endpoint."
+    },
+    "quirks": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "boolean"
+      },
+      "propertyNames": {
+        "type": "string",
+        "minLength": 1
+      },
+      "default": {},
+      "description": "Protocol quirk flags for request normalization."
+    },
+    "sse_sanitization": {
+      "type": "object",
+      "properties": {
+        "reindex_content_blocks": {
+          "type": "boolean",
+          "default": true,
+          "description": "Re-index sparse or jumping SSE content_block indices."
+        },
+        "intercept_http200_errors": {
+          "type": "boolean",
+          "default": true,
+          "description": "Convert HTTP 200 in-stream error frames or premature EOF into standard error events."
+        },
+        "keepalive_heartbeat_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 15000,
+          "description": "Heartbeat interval in milliseconds during slow reasoning pauses (0 disables)."
+        },
+        "thinking_to_content": {
+          "type": "boolean",
+          "default": false,
+          "description": "Split <think>...</think> pollution in text deltas back into structured thinking blocks."
+        },
+        "repair_tool_json_syntax": {
+          "type": "boolean",
+          "default": true,
+          "description": "Apply lossless JSON syntax repair and schema type normalization on complete tool argument blocks."
+        }
+      },
+      "additionalProperties": false,
+      "description": "SSE Sanitizer configuration for this endpoint."
+    },
+    "model_overrides": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "canonical_model": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Canonical Model Profile id for this endpoint model."
+          },
+          "aliases": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "default": [],
+            "description": "Additional endpoint-specific model IDs matching this override."
+          },
+          "capabilities": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string",
+              "enum": [
+                "supported",
+                "partial",
+                "unsupported",
+                "unknown"
+              ],
+              "description": "Measured or declared capability support level."
+            },
+            "propertyNames": {
+              "type": "string",
+              "minLength": 1
+            },
+            "default": {},
+            "description": "Per-model capability overrides on this endpoint."
+          },
+          "required_headers": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "default": [],
+            "description": "Extra headers required specifically for this model."
+          },
+          "quirks": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "boolean"
+            },
+            "propertyNames": {
+              "type": "string",
+              "minLength": 1
+            },
+            "default": {},
+            "description": "Per-model protocol quirks on this endpoint."
+          },
+          "notes": {
+            "type": "string",
+            "description": "Notes about this model on this endpoint."
+          }
+        },
+        "required": [
+          "canonical_model"
+        ],
+        "additionalProperties": false
+      },
+      "propertyNames": {
+        "type": "string",
+        "minLength": 1
+      },
+      "default": {},
+      "description": "Per-model capability and alias overrides hosted on this endpoint."
+    },
+    "notes": {
+      "type": "string",
+      "description": "Additional endpoint notes."
+    }
+  },
+  "required": [
+    "provider",
+    "endpoint",
+    "model_id",
+    "canonical_model"
+  ],
+  "additionalProperties": false
+}

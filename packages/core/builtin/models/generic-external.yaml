@@ -1,4 +1,19 @@
+# yaml-language-server: $schema=../../schemas/model-profile.schema.json
 id: generic-external
 family: generic
+tier: fallback
 aliases: []
+context_window: 131072
+max_output_tokens: 16384
+evidence: hypothesis
+behavior_traits:
+  - unprofiled-external-model
+  - conservative-defaults
+known_limitations:
+  - capabilities-unverified-run-nbcl-probe
+  - conservative-window-and-output-limits
 capabilities: {}
+notes: >-
+  Conservative fallback profile for uncataloged external models or opaque relay endpoints.
+  Leaves all capabilities unknown so conservative tool-argument and concise execution
+  guardrails activate until measured via nbcl probe.

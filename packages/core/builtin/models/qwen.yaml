@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/model-profile.schema.json
+id: qwen
+family: qwen
+tier: tier2
+aliases:
+  - qwen4-max
+  - qwen3.8-max
+  - qwen3.8-flash
+  - qwen3.7-plus
+context_window: 1048576
+max_output_tokens: 262144
+evidence: unverified
+behavior_traits:
+  - thinking-toggle-and-budget
+  - native-messages-preferred
+  - tier2-unverified-skeleton
+known_limitations:
+  - tool-choice-required-unsupported
+  - behavior-rules-unverified-pending-eval
+capabilities:
+  thinking: supported
+  reasoning_replay: unknown
+  tool_schema_strict: unknown
+  tool_choice_required: unsupported
+  tool_choice_named: supported
+  prompt_cache: supported
+notes: >-
+  Tier 2 skeleton profile for Qwen (qwen4-max and 3.7/3.8 family). Marked unverified;
+  protocol capabilities originate from catalog metadata and await empirical nbcl probe
+  and nbcl eval confirmation. Output ceiling ranges from 64K to 256K across variants.

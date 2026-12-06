@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=../../schemas/model-profile.schema.json
+id: minimax
+family: minimax
+tier: tier2
+aliases:
+  - minimax-m4
+  - minimax-m3.1-flash
+  - minimax-m3
+context_window: 1048576
+max_output_tokens: 131072
+evidence: unverified
+behavior_traits:
+  - effort-tiered-thinking
+  - auto-only-tool-choice
+  - tier2-unverified-skeleton
+known_limitations:
+  - tool-choice-restricted-to-auto
+  - chat-completions-system-updates-unsupported
+  - behavior-rules-unverified-pending-eval
+capabilities:
+  thinking: supported
+  reasoning_replay: unknown
+  tool_schema_strict: unknown
+  tool_choice_required: unsupported
+  tool_choice_named: unsupported
+  tool_choice_none: unsupported
+  temperature_control: unsupported
+  system_updates: unsupported
+notes: >-
+  Tier 2 skeleton profile for MiniMax (minimax-m4 and m3 family). Marked unverified;
+  protocol metadata reflects OpenCode Go catalog observations and awaits empirical
+  nbcl probe and nbcl eval confirmation. Output ceiling ranges from 128K to 512K.

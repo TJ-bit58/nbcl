@@ -1,0 +1,129 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://nbcl.dev/schemas/behavior-rule-frontmatter.schema.json",
+  "title": "NBCL Behavior Rule Frontmatter",
+  "description": "YAML Frontmatter schema for atomic NBCL Behavior Rule Markdown files.",
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Unique Behavior Rule identifier."
+    },
+    "applies_to": {
+      "type": "object",
+      "properties": {
+        "host": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Host IDs this rule applies to."
+        },
+        "model_family": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Model families this rule applies to."
+        },
+        "capability": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "supported",
+                "partial",
+                "unsupported",
+                "unknown"
+              ],
+              "description": "Measured or declared capability support level."
+            },
+            "minItems": 1
+          },
+          "propertyNames": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Capability status preconditions required for this rule to apply."
+        },
+        "task": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Task profile IDs this rule applies to."
+        }
+      },
+      "additionalProperties": false,
+      "default": {},
+      "description": "Declarative activation conditions for this Behavior Rule."
+    },
+    "layer": {
+      "type": "string",
+      "enum": [
+        "safety",
+        "protocol",
+        "host",
+        "model",
+        "task"
+      ],
+      "description": "Rule priority tier when priority is omitted."
+    },
+    "priority": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1000,
+      "description": "Explicit rule priority (0-1000; higher wins)."
+    },
+    "conflict_group": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Mutual-exclusion group; only the highest-priority rule applies."
+    },
+    "tags": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "default": [],
+      "description": "Behavior tags checked against HostProfile.already_covered_tags."
+    },
+    "evidence": {
+      "type": "object",
+      "properties": {
+        "level": {
+          "type": "string",
+          "enum": [
+            "hypothesis",
+            "observed",
+            "benchmarked"
+          ],
+          "description": "Three-tier evidence confidence for a Behavior Rule."
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Concise evidence or research provenance summary."
+        }
+      },
+      "required": [
+        "level",
+        "source"
+      ],
+      "additionalProperties": false,
+      "description": "Evidence level and provenance for this Behavior Rule."
+    }
+  },
+  "required": [
+    "id",
+    "evidence"
+  ],
+  "additionalProperties": false
+}

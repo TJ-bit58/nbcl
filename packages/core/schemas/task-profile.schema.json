@@ -1,0 +1,22 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://nbcl.dev/schemas/task-profile.schema.json",
+  "title": "NBCL Task Profile",
+  "description": "Optional Task Profile for explicit task-specific behavior overrides.",
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Task profile identifier (default is implicit)."
+    },
+    "description": {
+      "type": "string",
+      "description": "Human-readable task profile summary."
+    }
+  },
+  "required": [
+    "id"
+  ],
+  "additionalProperties": false
+}

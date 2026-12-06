@@ -1,0 +1,33 @@
+# yaml-language-server: $schema=../../schemas/endpoint-overlay.schema.json
+provider: relay
+endpoint: generic-relay
+protocols:
+  - anthropic-messages
+  - openai-responses
+  - openai-chat-completions
+model_id: "*"
+canonical_model: "*"
+capabilities:
+  tool_schema_strict: unknown
+  reasoning_replay: unknown
+  tool_choice_required: unknown
+  tool_choice_named: unknown
+  custom_tools: unknown
+  prompt_cache: unknown
+required_headers: []
+quirks:
+  possible_model_alias_masking: true
+  conservative_relay_defaults: true
+sse_sanitization:
+  reindex_content_blocks: true
+  intercept_http200_errors: true
+  keepalive_heartbeat_ms: 15000
+  thinking_to_content: false
+  repair_tool_json_syntax: true
+notes: >-
+  Conservative preset for generic One API / New API third-party relay endpoints.
+  Leaves protocol capabilities unknown until measured with nbcl probe so conservative
+  tool-argument rules activate, and enables SSE content-block reindexing, HTTP 200
+  in-stream error interception, 15s keepalive heartbeats, and lossless tool JSON syntax
+  repair. Set sse_sanitization.thinking_to_content to true only for relays confirmed to
+  emit <think>...</think> pollution in plain text deltas.

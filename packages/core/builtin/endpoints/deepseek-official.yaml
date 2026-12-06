@@ -1,6 +1,56 @@
+# yaml-language-server: $schema=../../schemas/endpoint-overlay.schema.json
 provider: deepseek
-endpoint: official
-model_id: deepseek-v4.1-flash
+endpoint: deepseek-official
+base_url: https://api.deepseek.com
+protocols:
+  - anthropic-messages
+  - openai-responses
+  - openai-chat-completions
+model_id: deepseek-flash
 canonical_model: deepseek
 capabilities:
+  thinking: supported
+  reasoning_replay: partial
   tool_schema_strict: supported
+  tool_choice_required: unsupported
+  tool_choice_named: unsupported
+  custom_tools: partial
+  prompt_cache: partial
+required_headers: []
+quirks:
+  reasoning_replay_required: true
+  thinking_disallows_forced_tool_choice: true
+  custom_tools_apply_patch_only: true
+  anthropic_rejects_custom_tool_type: true
+  stateless_responses_api: true
+sse_sanitization:
+  reindex_content_blocks: false
+  intercept_http200_errors: true
+  keepalive_heartbeat_ms: 15000
+  thinking_to_content: false
+  repair_tool_json_syntax: false
+model_overrides:
+  deepseek-v4.1-flash:
+    canonical_model: deepseek
+    aliases:
+      - deepseek-flash
+      - deepseek-v4-flash
+      - deepseek-v4-flash-vision-exp
+      - deepseek-chat
+      - deepseek-reasoner
+    capabilities:
+      vision: supported
+      deferred_tool_loading: supported
+  deepseek-v4-pro:
+    canonical_model: deepseek
+    capabilities:
+      vision: unsupported
+      deferred_tool_loading: unsupported
+      system_updates: unsupported
+    quirks:
+      responses_developer_as_user: true
+notes: >-
+  DeepSeek official API (api.deepseek.com). Multi-turn tool loops in thinking mode
+  require full reasoning_content/thinking replay (HTTP 400 on omission), thinking mode
+  rejects forced tool_choice, /v1/responses is stateless and only allows custom apply_patch,
+  and /anthropic rejects tools[].type="custom" with HTTP 422.

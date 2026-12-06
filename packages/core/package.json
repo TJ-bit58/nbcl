@@ -4,7 +4,10 @@
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
-  "files": ["dist", "builtin"],
-  "scripts": { "build": "tsc -p tsconfig.json" },
+  "files": ["dist", "builtin", "schemas"],
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node dist/export-schemas.js",
+    "schemas:export": "node dist/export-schemas.js"
+  },
   "dependencies": { "yaml": "^2.5.0", "zod": "^3.23.8" }
 }

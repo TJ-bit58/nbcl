@@ -43,9 +43,9 @@ describe('nbcl explain (Seam 1: CLI subprocess)', () => {
     });
 
     it('infers the model when an endpoint has a single overlay', () => {
-      const rep = sandbox().json(['--endpoint', 'opencode-go']);
+      const rep = sandbox().json(['--endpoint', 'deepseek-official']);
       expect(rep.model.profile.id).toBe('deepseek');
-      expect(rep.endpoint.model_id).toBe('deepseek-v4-flash');
+      expect(rep.endpoint.model_id).toBe('deepseek-flash');
     });
 
     it('applies_to filters by host, model_family, capability and task', () => {

@@ -1,2 +1,3 @@
+# yaml-language-server: $schema=../../schemas/task-profile.schema.json
 id: default
 description: Implicit task profile; no extra behavior expectations.

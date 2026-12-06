@@ -1,0 +1,39 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://nbcl.dev/schemas/config.schema.json",
+  "title": "NBCL Configuration File",
+  "description": "User (~/.nbcl/config.yaml) or project (<repo>/.nbcl/config.yaml) NBCL configuration file.",
+  "type": "object",
+  "properties": {
+    "host": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Default target host id."
+    },
+    "model": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Default target model id or alias."
+    },
+    "endpoint": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Default endpoint overlay name."
+    },
+    "task": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Explicit task profile override (default: default)."
+    },
+    "strict_budget": {
+      "type": "boolean",
+      "description": "Enable deterministic rule trimming when over budget_tokens."
+    },
+    "budget_tokens": {
+      "type": "integer",
+      "exclusiveMinimum": 0,
+      "description": "Prompt Addendum token budget threshold."
+    }
+  },
+  "additionalProperties": false
+}

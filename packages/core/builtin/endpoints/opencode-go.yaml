@@ -1,7 +1,89 @@
+# yaml-language-server: $schema=../../schemas/endpoint-overlay.schema.json
 provider: opencode
 endpoint: opencode-go
-model_id: deepseek-v4-flash
-canonical_model: deepseek
+base_url: https://opencode.ai/inference/go
+protocols:
+  - anthropic-messages
+  - openai-responses
+  - openai-chat-completions
+model_id: "*"
+canonical_model: "*"
 capabilities:
   tool_schema_strict: partial
-required_headers: [x-opencode-session]
+  reasoning_replay: partial
+  prompt_cache: supported
+required_headers:
+  - x-opencode-session
+  - User-Agent
+quirks:
+  requires_coding_agent_user_agent: true
+  free_models_host_locked: true
+  gateway_cross_protocol_translation: true
+sse_sanitization:
+  reindex_content_blocks: true
+  intercept_http200_errors: true
+  keepalive_heartbeat_ms: 15000
+  thinking_to_content: false
+  repair_tool_json_syntax: true
+model_overrides:
+  deepseek-v4.1-flash:
+    canonical_model: deepseek
+    aliases:
+      - deepseek-v4-flash
+      - deepseek-flash
+    capabilities:
+      tool_schema_strict: partial
+      tool_choice_required: unsupported
+      tool_choice_named: unsupported
+  deepseek-v4-pro:
+    canonical_model: deepseek
+    capabilities:
+      tool_schema_strict: partial
+      tool_choice_required: unsupported
+      tool_choice_named: unsupported
+      vision: unsupported
+      system_updates: unsupported
+  glm-5.4:
+    canonical_model: glm
+    aliases:
+      - glm-5
+      - glm-5.3
+      - glm-5.3-flash
+    capabilities:
+      tool_choice_required: unsupported
+      tool_choice_named: unsupported
+      tool_choice_none: unsupported
+  kimi-k3.1-pro:
+    canonical_model: kimi
+    aliases:
+      - kimi-k3
+      - kimi-k2.5
+    capabilities:
+      tool_choice_named: unsupported
+      temperature_control: unsupported
+      system_updates: unsupported
+  qwen4-max:
+    canonical_model: qwen
+    aliases:
+      - qwen3.8-max
+      - qwen3.8-flash
+      - qwen3.7-plus
+    capabilities:
+      tool_choice_required: unsupported
+      prompt_cache: supported
+  minimax-m4:
+    canonical_model: minimax
+    aliases:
+      - minimax-m3.1-flash
+      - minimax-m3
+    capabilities:
+      tool_choice_required: unsupported
+      tool_choice_named: unsupported
+      tool_choice_none: unsupported
+      temperature_control: unsupported
+      system_updates: unsupported
+notes: >-
+  OpenCode Go subscription gateway (opencode.ai/inference/go). Requires a stable
+  x-opencode-session affinity header and a compliant Coding Agent User-Agent.
+  Cross-protocol translation does not remove underlying model constraints (e.g.
+  GLM/MiniMax auto-only tool_choice, Kimi disabled sampling parameters).

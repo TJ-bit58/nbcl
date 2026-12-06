@@ -80,11 +80,16 @@ function validate<T>(file: string, schema: z.ZodType<T, z.ZodTypeDef, unknown>, 
   return r.data;
 }
 
-export function parseRuleFile(file: string, text: string): BehaviorRule {
-  const m = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n([\s\S]*))?$/.exec(text);
+export function splitRuleFrontmatter(file: string, text: string): { frontmatter: unknown; body: string } {
+  const clean = text.replace(/^\uFEFF/, '');
+  const m = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n([\s\S]*))?$/.exec(clean);
   if (!m) throw new ConfigError(`Invalid rule file ${file}: missing YAML Frontmatter (--- ... ---)`);
-  const fm = validate(file, RuleFrontmatter, yamlOrThrow(file, m[1]!));
-  const body = (m[2] ?? '').trim();
+  return { frontmatter: yamlOrThrow(file, m[1]!), body: (m[2] ?? '').trim() };
+}
+
+export function parseRuleFile(file: string, text: string): BehaviorRule {
+  const { frontmatter, body } = splitRuleFrontmatter(file, text);
+  const fm = validate(file, RuleFrontmatter, frontmatter);
   if (!body) throw new ConfigError(`Invalid rule file ${file}: empty rule body`);
   const priority = fm.priority ?? (fm.layer ? LAYER_PRIORITY[fm.layer] : 50);
   return {

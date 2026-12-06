@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=../../schemas/model-profile.schema.json
+id: kimi
+family: kimi
+tier: tier1
+aliases:
+  - kimi-k3.1-pro
+  - kimi-k3
+  - kimi-k2.5
+context_window: 1048576
+max_output_tokens: 1048576
+evidence: observed
+behavior_traits:
+  - always-on-thinking
+  - fixed-sampling-parameters
+  - long-reasoning-chains
+known_limitations:
+  - sampling-params-disabled
+  - named-tool-choice-unsupported
+  - mid-session-system-updates-unsupported
+capabilities:
+  thinking: supported
+  reasoning_replay: partial
+  tool_schema_strict: supported
+  tool_choice_required: supported
+  tool_choice_named: unsupported
+  temperature_control: unsupported
+  system_updates: unsupported
+notes: >-
+  Tier 1 Moonshot Kimi family profile covering kimi-k3.1-pro, kimi-k3, and kimi-k2.5.
+  Always-on reasoning_content; sampling parameters (temperature/top_p/top_k) and named
+  tool_choice are unsupported. Verified via OpenCode Go live catalog 2026-12-05.

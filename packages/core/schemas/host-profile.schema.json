@@ -1,0 +1,43 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://nbcl.dev/schemas/host-profile.schema.json",
+  "title": "NBCL Host Profile",
+  "description": "Declarative Host Profile describing host conventions, protocol, and already-covered Behavior Rule tags.",
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Unique host identifier (e.g. claude, codex)."
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Human-readable host name."
+    },
+    "version_range": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Supported host version range."
+    },
+    "protocol": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Primary upstream wire protocol spoken by the host."
+    },
+    "already_covered_tags": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "default": [],
+      "description": "Behavior Rule tags already strongly covered by the host native system prompt."
+    }
+  },
+  "required": [
+    "id",
+    "name"
+  ],
+  "additionalProperties": false
+}

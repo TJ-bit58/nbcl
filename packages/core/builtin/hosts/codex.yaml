@@ -1,4 +1,9 @@
+# yaml-language-server: $schema=../../schemas/host-profile.schema.json
 id: codex
 name: Codex CLI
+version_range: ">=0.164.0"
 protocol: openai-responses
-already_covered_tags: [scope-boundary]
+already_covered_tags:
+  - scope-boundary
+  - codex-sandbox-permissions
+  - codex-approval-policy

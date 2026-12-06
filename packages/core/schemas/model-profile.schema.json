@@ -1,0 +1,103 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://nbcl.dev/schemas/model-profile.schema.json",
+  "title": "NBCL Model Profile",
+  "description": "Declarative Model Profile describing cross-endpoint behavior traits, window/output limits, and ideal capabilities.",
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Canonical model profile identifier."
+    },
+    "family": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Model family used for Behavior Rule applies_to.model_family matching."
+    },
+    "tier": {
+      "type": "string",
+      "enum": [
+        "tier1",
+        "tier2",
+        "fallback"
+      ],
+      "description": "Profile coverage tier (tier1, tier2, or fallback)."
+    },
+    "aliases": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "default": [],
+      "description": "Known model IDs or aliases resolving to this profile."
+    },
+    "capabilities": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string",
+        "enum": [
+          "supported",
+          "partial",
+          "unsupported",
+          "unknown"
+        ],
+        "description": "Measured or declared capability support level."
+      },
+      "propertyNames": {
+        "type": "string",
+        "minLength": 1
+      },
+      "default": {},
+      "description": "Ideal default capabilities shared across endpoints."
+    },
+    "context_window": {
+      "type": "integer",
+      "exclusiveMinimum": 0,
+      "description": "Context window size in tokens."
+    },
+    "max_output_tokens": {
+      "type": "integer",
+      "exclusiveMinimum": 0,
+      "description": "Maximum output token limit."
+    },
+    "evidence": {
+      "type": "string",
+      "enum": [
+        "unverified",
+        "hypothesis",
+        "observed",
+        "benchmarked"
+      ],
+      "description": "Verification level of this model profile."
+    },
+    "behavior_traits": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "default": [],
+      "description": "Cross-endpoint behavioral traits relevant to rule selection and diagnostics."
+    },
+    "known_limitations": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "default": [],
+      "description": "Known protocol or behavioral limitations documented for this model family."
+    },
+    "notes": {
+      "type": "string",
+      "description": "Additional profile notes."
+    }
+  },
+  "required": [
+    "id",
+    "family"
+  ],
+  "additionalProperties": false
+}

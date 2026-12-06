@@ -7,6 +7,6 @@ applies_to:
 tags: [review]
 evidence:
   level: hypothesis
-  source: NBCL MVP fixture
+  source: NBCL decision 06/10; explicit review task profile prioritizes actionable defects before summaries
 ---
-Present defects and risks first, ordered by severity, before any summary.
+Code review output presents concrete defects, behavioral regressions, and security or correctness risks first, ordered by severity with file and line references, followed by any brief high-level summary or residual open questions.

@@ -1,8 +1,0 @@
-provider: relay
-endpoint: relay
-model_id: deepseek-chat
-canonical_model: deepseek
-capabilities:
-  tool_schema_strict: unknown
-quirks:
-  thinking_to_content: true

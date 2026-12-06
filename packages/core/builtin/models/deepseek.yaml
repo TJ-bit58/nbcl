@@ -1,7 +1,35 @@
+# yaml-language-server: $schema=../../schemas/model-profile.schema.json
 id: deepseek
 family: deepseek
-aliases: [deepseek-chat, deepseek-v4.1-flash, deepseek-v4-flash]
+tier: tier1
+aliases:
+  - deepseek-flash
+  - deepseek-v4.1-flash
+  - deepseek-v4-pro
+  - deepseek-v4-flash
+  - deepseek-v4-flash-vision-exp
+  - deepseek-chat
+  - deepseek-reasoner
+context_window: 1048576
+max_output_tokens: 393216
+evidence: observed
+behavior_traits:
+  - default-thinking
+  - multi-turn-reasoning-replay-sensitive
+  - over-planning-tendency
+known_limitations:
+  - chat-and-messages-thinking-rejects-forced-tool-choice
+  - responses-api-stateless-apply-patch-only
+  - v4-pro-text-only-and-developer-as-user
 capabilities:
   thinking: supported
   reasoning_replay: partial
   tool_schema_strict: supported
+  tool_choice_required: unsupported
+  tool_choice_named: unsupported
+  custom_tools: partial
+  prompt_cache: partial
+notes: >-
+  Tier 1 DeepSeek family profile covering deepseek-flash (DeepSeek-V4.1-Flash-1017),
+  deepseek-v4-pro (DeepSeek-V4-Pro-0813), and legacy aliases. Default thinking max_tokens
+  is 64K (8K non-thinking; 384K ceiling). Verified against official docs 2026-12-05.
