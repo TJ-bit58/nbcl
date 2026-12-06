@@ -8,6 +8,8 @@ export const KNOWN_SECRET_ENV = [
   'ANTHROPIC_AUTH_TOKEN',
   'OPENAI_API_KEY',
   'DEEPSEEK_API_KEY',
+  'CODEX_API_KEY',
+  'CODEX_ACCESS_TOKEN',
 ];
 
 export function secretEnvValues(env: NodeJS.ProcessEnv): string[] {

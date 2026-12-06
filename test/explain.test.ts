@@ -30,7 +30,7 @@ describe('nbcl explain (Seam 1: CLI subprocess)', () => {
     });
 
     it('planned subcommands exit 1 (runtime), not 0', () => {
-      expect(sandbox().nbcl(['doctor']).code).toBe(1);
+      expect(sandbox().nbcl(['probe']).code).toBe(1);
     });
 
     it('text output is plain ASCII without ANSI when not a TTY', () => {

@@ -17,7 +17,7 @@ import {
   type Composition,
   type Resolved,
 } from '@nbcl/core';
-import { heading, table } from './format.js';
+import { heading, table, toAscii } from './format.js';
 
 export interface ExplainContext {
   cwd: string;
@@ -81,10 +81,6 @@ Options:
   --json                  Machine-readable JSON output
   -h, --help              Show this help
 `;
-
-function toAscii(text: string): string {
-  return text.replace(/[^\x20-\x7e]/g, '?');
-}
 
 export function buildReport(
   r: Resolved,

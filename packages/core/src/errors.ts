@@ -1,7 +1,8 @@
-/** Exit code contract: 0 success, 1 runtime/I-O error, 2 argument or schema error. */
+/** Exit code contract: 0 success, 1 runtime/I-O error, 2 argument or schema error, 3 doctor/eval gate failed. */
 export const EXIT_OK = 0;
 export const EXIT_RUNTIME = 1;
 export const EXIT_USAGE = 2;
+export const EXIT_CHECK_FAILED = 3;
 
 export class NbclError extends Error {
   constructor(

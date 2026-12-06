@@ -1,15 +1,18 @@
 import { EXIT_OK, EXIT_RUNTIME, EXIT_USAGE, NbclError, redact } from '@nbcl/core';
+import { runDoctor } from './doctor.js';
 import { runExplain } from './explain.js';
 import { useColor } from './format.js';
+import { runInstall } from './install.js';
+import { runUninstall } from './uninstall.js';
 
 export const HELP = `nbcl - Native Behavior Compatibility Layer
 
 Usage: nbcl <command> [options]
 
 Core commands:
-  install      Install NBCL into detected hosts (planned)
-  uninstall    Remove NBCL from hosts (planned)
-  doctor       Diagnose the local setup (planned)
+  install      Install NBCL fixed shim and orthogonal hooks into detected hosts
+  uninstall    Remove NBCL hooks (with optional --restore-backup / --purge)
+  doctor       Diagnose Node/hosts, shim, hooks, CC Switch :15721 and schemas
   explain      Show resolved profiles, rules, manifest and token budget
 
 Advanced commands:
@@ -18,7 +21,7 @@ Advanced commands:
   gateway      Manage the thin gateway (planned)
   eval         Run the B/C benchmark (planned)
 
-Exit codes: 0 success, 1 runtime/I-O error, 2 argument or schema error.
+Exit codes: 0 success, 1 runtime/I-O error, 2 argument or schema error, 3 doctor/eval gate failed.
 Run "nbcl <command> --help" for command options.
 `;
 
@@ -27,7 +30,7 @@ export interface Io {
   isTTY: boolean;
 }
 
-const PLANNED = new Set(['install', 'uninstall', 'doctor', 'probe', 'run', 'gateway', 'eval']);
+const PLANNED = new Set(['probe', 'run', 'gateway', 'eval']);
 
 /** Runs the CLI. Every byte written passes through the zero-secret redaction pipeline. */
 export async function run(argv: string[], env: NodeJS.ProcessEnv, cwd: string, io: Io): Promise<number> {
@@ -39,8 +42,24 @@ export async function run(argv: string[], env: NodeJS.ProcessEnv, cwd: string, i
       out(HELP);
       return cmd ? EXIT_OK : EXIT_USAGE;
     }
+    const color = useColor({ isTTY: io.isTTY }, env);
+    if (cmd === 'install') {
+      const result = await runInstall(rest, { cwd, env, color });
+      out(result.stdout);
+      return EXIT_OK;
+    }
+    if (cmd === 'uninstall') {
+      const result = await runUninstall(rest, { env, color });
+      out(result.stdout);
+      return EXIT_OK;
+    }
+    if (cmd === 'doctor') {
+      const result = await runDoctor(rest, { cwd, env, color });
+      out(result.stdout);
+      return result.exitCode;
+    }
     if (cmd === 'explain') {
-      const result = await runExplain(rest, { cwd, env, color: useColor({ isTTY: io.isTTY }, env) });
+      const result = await runExplain(rest, { cwd, env, color });
       out(result.stdout);
       return EXIT_OK;
     }

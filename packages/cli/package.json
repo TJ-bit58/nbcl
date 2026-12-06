@@ -7,6 +7,7 @@
   "scripts": { "build": "tsc -p tsconfig.json" },
   "dependencies": {
     "@nbcl/adapters": "workspace:*",
-    "@nbcl/core": "workspace:*"
+    "@nbcl/core": "workspace:*",
+    "@nbcl/hook-runner": "workspace:*"
   }
 }

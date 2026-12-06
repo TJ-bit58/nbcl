@@ -38,6 +38,9 @@ importers:
       '@nbcl/core':
         specifier: workspace:*
         version: link:../core
+      '@nbcl/hook-runner':
+        specifier: workspace:*
+        version: link:../hook-runner
 
   packages/core:
     dependencies:

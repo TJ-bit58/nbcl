@@ -270,18 +270,37 @@ function appTypeMatchesHost(appType: unknown, host: HostId): boolean {
   return s === 'codex' || s === 'codex_cli' || s === 'codex-cli';
 }
 
+export interface RawCcSwitchStatusResponse {
+  ok: true;
+  running: boolean;
+  activeTargets: Array<{
+    appType?: string;
+    providerName?: string;
+    providerId?: string;
+    model?: string;
+    endpoint?: string;
+    baseUrl?: string;
+  }>;
+}
+
+export interface RawCcSwitchStatusFailure {
+  ok: false;
+  reason: 'timeout' | 'unreachable' | 'invalid';
+  detail: string;
+}
+
+export type RawCcSwitchStatusResult = RawCcSwitchStatusResponse | RawCcSwitchStatusFailure;
+
 /**
- * Tier 2: Direct node:http loopback probe to GET http://127.0.0.1:<port>/status.
- * Bypasses Windows WinINET/HTTP_PROXY entirely and enforces a strict 150-200ms hard timeout.
+ * Shared direct node:http loopback GET http://127.0.0.1:<port>/status (bypasses system proxy / WinINET).
  */
-export function probeCcSwitchStatus(
-  host: HostId,
+export function fetchCcSwitchStatusRaw(
   port: number,
   timeoutMs = DEFAULT_STATUS_TIMEOUT_MS,
-): Promise<StatusProbeResult> {
+): Promise<RawCcSwitchStatusResult> {
   return new Promise((resolvePromise) => {
     let settled = false;
-    const finish = (res: StatusProbeResult): void => {
+    const finish = (res: RawCcSwitchStatusResult): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
@@ -294,12 +313,12 @@ export function probeCcSwitchStatus(
         port,
         path: '/status',
         method: 'GET',
-        headers: { accept: 'application/json' },
+        headers: { accept: 'application/json', connection: 'close' },
       },
       (res) => {
         if (res.statusCode !== 200) {
           res.resume();
-          finish({ status: 'unreachable', detail: `HTTP ${res.statusCode ?? 'unknown'}` });
+          finish({ ok: false, reason: 'unreachable', detail: `HTTP ${res.statusCode ?? 'unknown'}` });
           return;
         }
         let body = '';
@@ -308,38 +327,27 @@ export function probeCcSwitchStatus(
           body += chunk;
           if (body.length > 65536) {
             req.destroy();
-            finish({ status: 'miss', detail: 'status response too large' });
+            finish({ ok: false, reason: 'invalid', detail: 'status response too large' });
           }
         });
         res.on('end', () => {
           try {
             const parsed = JSON.parse(body) as Record<string, unknown>;
-            const targets = Array.isArray(parsed.active_targets) ? parsed.active_targets : [];
-            const matched = targets.find(
-              (item): item is Record<string, unknown> =>
-                !!item && typeof item === 'object' && appTypeMatchesHost((item as Record<string, unknown>).app_type, host),
-            );
-            if (!matched) {
-              finish({
-                status: 'miss',
-                detail: 'no active target for host',
-              });
-              return;
-            }
-            const target: CcSwitchTarget = {
-              providerName: cleanValue(matched.provider_name),
-              providerId: cleanValue(matched.provider_id),
-              model: cleanValue(matched.model) ?? cleanValue(matched.upstream_model),
-              endpoint: cleanValue(matched.endpoint),
-              baseUrl: sanitizeUrl(matched.base_url),
-            };
-            finish({
-              status: 'hit',
-              target,
-              detail: [target.providerName ?? target.providerId, target.model].filter(Boolean).join(' / ') || 'active target',
-            });
+            const rawTargets = Array.isArray(parsed.active_targets) ? parsed.active_targets : [];
+            const activeTargets = rawTargets
+              .filter((item): item is Record<string, unknown> => !!item && typeof item === 'object')
+              .map((item) => ({
+                appType: cleanValue(item.app_type),
+                providerName: cleanValue(item.provider_name),
+                providerId: cleanValue(item.provider_id),
+                model: cleanValue(item.model) ?? cleanValue(item.upstream_model),
+                endpoint: cleanValue(item.endpoint),
+                baseUrl: sanitizeUrl(item.base_url),
+              }));
+            const running = typeof parsed.running === 'boolean' ? parsed.running : true;
+            finish({ ok: true, running, activeTargets });
           } catch {
-            finish({ status: 'miss', detail: 'invalid JSON from /status' });
+            finish({ ok: false, reason: 'invalid', detail: 'invalid JSON from /status' });
           }
         });
       },
@@ -347,15 +355,62 @@ export function probeCcSwitchStatus(
 
     const timer = setTimeout(() => {
       req.destroy();
-      finish({ status: 'timeout', detail: `exceeded ${timeoutMs}ms` });
+      finish({ ok: false, reason: 'timeout', detail: `exceeded ${timeoutMs}ms` });
     }, timeoutMs);
     timer.unref?.();
 
     req.on('error', (err: NodeJS.ErrnoException) => {
-      finish({ status: 'unreachable', detail: err.code ?? 'error' });
+      finish({ ok: false, reason: 'unreachable', detail: err.code ?? 'error' });
     });
     req.end();
   });
+}
+
+/**
+ * Parses NBCL_CC_SWITCH_PORT override:
+ * - undefined -> not specified
+ * - null -> explicitly disabled ("0" or "off" or invalid)
+ * - number -> valid port 1..65535
+ */
+export function parseCcSwitchPortEnv(env: NodeJS.ProcessEnv): number | null | undefined {
+  const envPort = cleanValue(env.NBCL_CC_SWITCH_PORT);
+  if (envPort === undefined) return undefined;
+  if (envPort === '0' || envPort.toLowerCase() === 'off') return null;
+  const parsed = Number.parseInt(envPort, 10);
+  return Number.isInteger(parsed) && parsed > 0 && parsed <= 65535 ? parsed : null;
+}
+
+/**
+ * Tier 2: Direct node:http loopback probe to GET http://127.0.0.1:<port>/status.
+ * Bypasses Windows WinINET/HTTP_PROXY entirely and enforces a strict 150-200ms hard timeout.
+ */
+export async function probeCcSwitchStatus(
+  host: HostId,
+  port: number,
+  timeoutMs = DEFAULT_STATUS_TIMEOUT_MS,
+): Promise<StatusProbeResult> {
+  const raw = await fetchCcSwitchStatusRaw(port, timeoutMs);
+  if (!raw.ok) {
+    if (raw.reason === 'timeout') return { status: 'timeout', detail: raw.detail };
+    if (raw.reason === 'invalid') return { status: 'miss', detail: raw.detail };
+    return { status: 'unreachable', detail: raw.detail };
+  }
+  const matched = raw.activeTargets.find((item) => appTypeMatchesHost(item.appType, host));
+  if (!matched) {
+    return { status: 'miss', detail: 'no active target for host' };
+  }
+  const target: CcSwitchTarget = {
+    providerName: matched.providerName,
+    providerId: matched.providerId,
+    model: matched.model,
+    endpoint: matched.endpoint,
+    baseUrl: matched.baseUrl,
+  };
+  return {
+    status: 'hit',
+    target,
+    detail: [target.providerName ?? target.providerId, target.model].filter(Boolean).join(' / ') || 'active target',
+  };
 }
 
 /**
@@ -408,12 +463,8 @@ function resolveStatusPort(opts: DetectOptions, env: NodeJS.ProcessEnv, metaBase
   if (opts.ccSwitchPort !== undefined) {
     return opts.ccSwitchPort > 0 && opts.ccSwitchPort <= 65535 ? opts.ccSwitchPort : null;
   }
-  const envPort = cleanValue(env.NBCL_CC_SWITCH_PORT);
-  if (envPort !== undefined) {
-    if (envPort === '0' || envPort.toLowerCase() === 'off') return null;
-    const parsed = Number.parseInt(envPort, 10);
-    return Number.isInteger(parsed) && parsed > 0 && parsed <= 65535 ? parsed : null;
-  }
+  const envPort = parseCcSwitchPortEnv(env);
+  if (envPort !== undefined) return envPort;
   const loopbackPort = extractLoopbackPort(metaBaseUrl);
   return loopbackPort ?? DEFAULT_CC_SWITCH_PORT;
 }
