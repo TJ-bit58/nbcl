@@ -99,6 +99,57 @@ export function atomicWriteBytes(targetPath: string, data: Buffer | string): voi
 }
 
 /**
+ * Idempotent concurrency-safe atomic file write:
+ * - Skips writing when the existing file is already byte-identical.
+ * - Uses same-directory `.tmp` + atomic `renameSync` with bounded retries on transient Windows file locks.
+ */
+export function atomicWriteBytesIdempotent(targetPath: string, data: Buffer): void {
+  try {
+    if (existsSync(targetPath)) {
+      const existing = readFileSync(targetPath);
+      if (Buffer.compare(existing, data) === 0) return;
+    }
+  } catch {
+    // Proceed to write
+  }
+
+  mkdirSync(dirname(targetPath), { recursive: true });
+  const maxAttempts = 4;
+  let lastErr: unknown;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.${++tmpCounter}.tmp`;
+    try {
+      writeFileSync(tmpPath, data);
+      renameSync(tmpPath, targetPath);
+      return;
+    } catch (err) {
+      lastErr = err;
+      try {
+        if (existsSync(tmpPath)) rmSync(tmpPath, { force: true });
+      } catch {
+        // Ignore cleanup error
+      }
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (attempt < maxAttempts && (code === 'EPERM' || code === 'EBUSY' || code === 'EACCES')) {
+        try {
+          if (existsSync(targetPath) && Buffer.compare(readFileSync(targetPath), data) === 0) return;
+        } catch {
+          // Retry rename
+        }
+        continue;
+      }
+      break;
+    }
+  }
+
+  throw new NbclError(
+    `Failed to atomically write ${targetPath}: ${(lastErr as Error)?.message ?? 'unknown error'}`,
+    EXIT_RUNTIME,
+  );
+}
+
+/**
  * Validates serialized JSON syntax, then writes via same-directory .tmp + atomic rename.
  */
 export function atomicWriteJson(targetPath: string, data: Record<string, unknown>): string {

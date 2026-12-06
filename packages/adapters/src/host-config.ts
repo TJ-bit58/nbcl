@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { ConfigError, EXIT_RUNTIME, NbclError, type ProfileSet } from '@nbcl/core/runtime';
+import { ConfigError, EXIT_RUNTIME, NbclError, type ModelProfile, type ProfileSet } from '@nbcl/core/runtime';
 import {
   atomicWriteBytes,
   atomicWriteJson,
@@ -248,7 +248,7 @@ function tomlBasicString(value: string): string {
 const CODEX_BASE_INSTRUCTIONS =
   'You are a software engineering coding agent running in Codex CLI. Inspect files before editing, use standard JSON function tool calls, follow workspace boundaries, and run relevant verification commands before reporting completion.';
 
-const CODEX_DEVELOPER_INSTRUCTIONS = [
+export const CODEX_DEVELOPER_INSTRUCTIONS = [
   'NBCL compatibility addendum for Codex CLI (non-replacing):',
   '1. Read relevant source files before modifying them.',
   '2. Use valid apply_patch headers (*** Begin Patch / *** Update File: / *** End Patch) with forward-slash relative paths.',
@@ -256,79 +256,95 @@ const CODEX_DEVELOPER_INSTRUCTIONS = [
   '4. Run relevant tests, typechecks, or builds after code changes and report only directly observed command output.',
 ].join('\n');
 
-export function buildCodexModelCatalog(profiles?: ProfileSet): Record<string, unknown> {
+export const CODEX_NBCL_PROFILE_NAME = 'nbcl';
+export const CODEX_NBCL_PROFILE_FILENAME = `${CODEX_NBCL_PROFILE_NAME}.config.toml`;
+export const CODEX_NBCL_CATALOG_FILENAME = 'nbcl-model-catalog.json';
+
+function createCodexCatalogEntry(
+  slug: string,
+  profile?: Pick<ModelProfile, 'family' | 'capabilities' | 'context_window' | 'notes'>,
+): Record<string, unknown> {
+  const supportsReasoning =
+    profile?.capabilities.thinking === 'supported' || profile?.capabilities.reasoning_replay === 'supported';
+  return {
+    slug,
+    display_name: `${slug} (NBCL)`,
+    description:
+      profile?.notes ??
+      (profile
+        ? `NBCL compatibility catalog entry for ${profile.family} model "${slug}".`
+        : `NBCL compatibility catalog entry for model "${slug}".`),
+    base_instructions: CODEX_BASE_INSTRUCTIONS,
+    context_window: profile?.context_window ?? 128000,
+    shell_type: 'shell_command',
+    apply_patch_tool_type: 'function',
+    supports_reasoning_summaries: supportsReasoning,
+    support_verbosity: false,
+    upgrade: null,
+    input_modalities: ['text'],
+  };
+}
+
+export function buildCodexModelCatalog(
+  profiles?: ProfileSet,
+  extra?: { slug: string; profile?: ModelProfile },
+): Record<string, unknown> {
   const seen = new Set<string>();
   const models: Array<Record<string, unknown>> = [];
 
-  const profileList: Array<{
-    id: string;
-    family: string;
-    aliases: string[];
-    capabilities: Record<string, string>;
-    context_window?: number;
-    notes?: string;
-  }> = profiles
-    ? [...profiles.models.values()].filter((m) => m.id !== 'generic-external')
-    : [
-        {
-          id: 'deepseek',
-          family: 'deepseek',
-          aliases: ['deepseek-flash', 'deepseek-v4.1-flash', 'deepseek-v4-pro', 'deepseek-chat', 'deepseek-reasoner'],
-          capabilities: { thinking: 'supported' },
-          context_window: 128000,
-          notes: 'DeepSeek external model family',
-        },
-        {
-          id: 'glm',
-          family: 'glm',
-          aliases: ['glm-5.4', 'glm-5'],
-          capabilities: { thinking: 'supported' },
-          context_window: 128000,
-          notes: 'GLM external model family',
-        },
-        {
-          id: 'kimi',
-          family: 'kimi',
-          aliases: ['kimi-k3.1-pro', 'kimi-k2.5'],
-          capabilities: { thinking: 'supported' },
-          context_window: 128000,
-          notes: 'Kimi external model family',
-        },
-      ];
+  const profileList: Array<Pick<ModelProfile, 'id' | 'family' | 'aliases' | 'capabilities' | 'context_window' | 'notes'>> =
+    profiles
+      ? [...profiles.models.values()].filter((m) => m.id !== 'generic-external')
+      : [
+          {
+            id: 'deepseek',
+            family: 'deepseek',
+            aliases: ['deepseek-flash', 'deepseek-v4.1-flash', 'deepseek-v4-pro', 'deepseek-chat', 'deepseek-reasoner'],
+            capabilities: { thinking: 'supported' },
+            context_window: 128000,
+            notes: 'DeepSeek external model family',
+          },
+          {
+            id: 'glm',
+            family: 'glm',
+            aliases: ['glm-5.4', 'glm-5'],
+            capabilities: { thinking: 'supported' },
+            context_window: 128000,
+            notes: 'GLM external model family',
+          },
+          {
+            id: 'kimi',
+            family: 'kimi',
+            aliases: ['kimi-k3.1-pro', 'kimi-k2.5'],
+            capabilities: { thinking: 'supported' },
+            context_window: 128000,
+            notes: 'Kimi external model family',
+          },
+        ];
 
   for (const m of profileList) {
-    const slugs = [m.id, ...m.aliases];
-    const supportsReasoning =
-      m.capabilities.thinking === 'supported' || m.capabilities.reasoning_replay === 'supported';
-    for (const slug of slugs) {
+    for (const slug of [m.id, ...m.aliases]) {
       if (!slug || seen.has(slug)) continue;
       seen.add(slug);
-      models.push({
-        slug,
-        display_name: `${slug} (NBCL)`,
-        description: m.notes ?? `NBCL compatibility catalog entry for ${m.family} model "${slug}".`,
-        base_instructions: CODEX_BASE_INSTRUCTIONS,
-        context_window: m.context_window ?? 128000,
-        shell_type: 'shell_command',
-        apply_patch_tool_type: 'function',
-        supports_reasoning_summaries: supportsReasoning,
-        support_verbosity: false,
-        upgrade: null,
-        input_modalities: ['text'],
-      });
+      models.push(createCodexCatalogEntry(slug, m));
     }
+  }
+
+  if (extra?.slug && !seen.has(extra.slug)) {
+    seen.add(extra.slug);
+    models.push(createCodexCatalogEntry(extra.slug, extra.profile));
   }
 
   return { models };
 }
 
-export function buildCodexProfileToml(catalogPath: string): string {
+export function buildCodexProfileToml(catalogPath: string, developerInstructions?: string): string {
   return [
     '# Managed by NBCL (Native Behavior Compatibility Layer) - Codex Profile V2',
     '# Loaded on demand via: codex --profile nbcl (or nbcl run codex)',
     '# Orthogonal to ~/.codex/config.toml and CC Switch managed files.',
     `model_catalog_json = ${tomlBasicString(catalogPath)}`,
-    `developer_instructions = ${tomlBasicString(CODEX_DEVELOPER_INSTRUCTIONS)}`,
+    `developer_instructions = ${tomlBasicString(developerInstructions ?? CODEX_DEVELOPER_INSTRUCTIONS)}`,
     '',
   ].join('\n');
 }
@@ -449,8 +465,8 @@ export function installHosts(opts: InstallOptions): InstallReport {
     let codexExtras: PlannedHost['codexExtras'];
     if (host === 'codex') {
       const codexDir = resolveCodexDir(env, homeDir);
-      const profilePath = join(codexDir, 'nbcl.config.toml');
-      const catalogPath = join(codexDir, 'nbcl-model-catalog.json');
+      const profilePath = join(codexDir, CODEX_NBCL_PROFILE_FILENAME);
+      const catalogPath = join(codexDir, CODEX_NBCL_CATALOG_FILENAME);
       const catalogData = buildCodexModelCatalog(opts.profiles);
       const catalogSerialized = JSON.stringify(catalogData, null, 2) + '\n';
       const profileContent = buildCodexProfileToml(catalogPath);
@@ -768,7 +784,7 @@ export function uninstallHosts(opts: UninstallOptions): UninstallReport {
     const codexFilesToDelete: string[] = [];
     if (host === 'codex') {
       const codexDir = resolveCodexDir(env, homeDir);
-      for (const name of ['nbcl.config.toml', 'nbcl-model-catalog.json']) {
+      for (const name of [CODEX_NBCL_PROFILE_FILENAME, CODEX_NBCL_CATALOG_FILENAME]) {
         const p = join(codexDir, name);
         if (existsSync(p)) codexFilesToDelete.push(p);
       }

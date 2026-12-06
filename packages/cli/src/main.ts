@@ -5,6 +5,7 @@ import { useColor } from './format.js';
 import { runGateway } from './gateway.js';
 import { runInstall } from './install.js';
 import { runProbe } from './probe.js';
+import { runLaunch } from './run.js';
 import { runUninstall } from './uninstall.js';
 
 export const HELP = `nbcl - Native Behavior Compatibility Layer
@@ -17,7 +18,7 @@ Core commands:
   probe        Run 4 on-demand micro-probes (<500 tokens) and save capability evidence
   doctor       Diagnose Node/hosts, shim, hooks, CC Switch :15721 and schemas
   explain      Show resolved profiles, rules, manifest and token budget
-  run          Launch a host through a temporary gateway (planned)
+  run          Launch claude or codex through an ephemeral process-level thin gateway
 
 Advanced commands:
   gateway      Start the local thin gateway (same-protocol passthrough & normalizer)
@@ -32,7 +33,7 @@ export interface Io {
   isTTY: boolean;
 }
 
-const PLANNED = new Set(['run', 'eval']);
+const PLANNED = new Set(['eval']);
 
 /** Runs the CLI. Every byte written passes through the zero-secret redaction pipeline. */
 export async function run(argv: string[], env: NodeJS.ProcessEnv, cwd: string, io: Io): Promise<number> {
@@ -69,6 +70,9 @@ export async function run(argv: string[], env: NodeJS.ProcessEnv, cwd: string, i
       const result = await runExplain(rest, { cwd, env, color });
       out(result.stdout);
       return EXIT_OK;
+    }
+    if (cmd === 'run') {
+      return await runLaunch(rest, { cwd, env, writeStdout: out });
     }
     if (cmd === 'gateway') {
       return await runGateway(rest, { cwd, env, color, writeStdout: out });

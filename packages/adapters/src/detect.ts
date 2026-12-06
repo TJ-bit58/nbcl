@@ -203,13 +203,28 @@ function readCodexConfigMetadata(configPath: string): {
   return out;
 }
 
+function parseNbclGatewayPortEnv(env: NodeJS.ProcessEnv): number | undefined {
+  const raw = cleanValue(env.NBCL_GATEWAY_PORT);
+  if (!raw) return undefined;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isInteger(parsed) && parsed > 0 && parsed <= 65535 ? parsed : undefined;
+}
+
+function isNbclOwnGatewayUrl(url: string | undefined, gatewayPort: number | undefined): boolean {
+  if (!url || gatewayPort === undefined) return false;
+  return extractLoopbackPort(url) === gatewayPort;
+}
+
 /**
  * Tier 3: Whitelist-only extraction of non-secret host metadata.
  * Empty-string tombstones ("") are uniformly treated as unset.
  * Never reads or returns any API key, bearer token, or auth secret.
+ * Ignores NBCL's own ephemeral Thin Gateway URL (NBCL_GATEWAY_PORT) when propagated into host hooks
+ * so the underlying upstream URL remains visible to detection.
  */
 function readHostMetadata(host: HostId, env: NodeJS.ProcessEnv, homeDir: string): HostMetadata {
   const meta: HostMetadata = { slotModels: {}, slotDescriptions: {} };
+  const ownGatewayPort = parseNbclGatewayPortEnv(env);
 
   if (host === 'claude') {
     const claudeDir = cleanValue(env.CLAUDE_CONFIG_DIR) ?? join(homeDir, '.claude');
@@ -220,8 +235,10 @@ function readHostMetadata(host: HostId, env: NodeJS.ProcessEnv, homeDir: string)
         : {};
 
     const pick = (key: string): string | undefined => cleanValue(env[key]) ?? cleanValue(sEnv[key]);
+    const envBase = sanitizeUrl(cleanValue(env.ANTHROPIC_BASE_URL));
+    const settingsBase = sanitizeUrl(cleanValue(sEnv.ANTHROPIC_BASE_URL));
 
-    meta.baseUrl = sanitizeUrl(pick('ANTHROPIC_BASE_URL'));
+    meta.baseUrl = isNbclOwnGatewayUrl(envBase, ownGatewayPort) ? settingsBase : (envBase ?? settingsBase);
     meta.model =
       pick('ANTHROPIC_MODEL') ??
       cleanValue(settings?.model) ??
@@ -247,8 +264,12 @@ function readHostMetadata(host: HostId, env: NodeJS.ProcessEnv, homeDir: string)
   const codexDir = cleanValue(env.CODEX_HOME) ?? join(homeDir, '.codex');
   const toml = readCodexConfigMetadata(join(codexDir, 'config.toml'));
   const activeProvider = toml.modelProvider ? toml.providers[toml.modelProvider] : undefined;
+  const envCodexBase = sanitizeUrl(cleanValue(env.OPENAI_BASE_URL));
 
-  meta.baseUrl = sanitizeUrl(cleanValue(env.OPENAI_BASE_URL)) ?? activeProvider?.baseUrl ?? toml.openaiBaseUrl;
+  meta.baseUrl =
+    (isNbclOwnGatewayUrl(envCodexBase, ownGatewayPort) ? undefined : envCodexBase) ??
+    activeProvider?.baseUrl ??
+    toml.openaiBaseUrl;
   meta.model = cleanValue(env.CODEX_MODEL) ?? toml.model;
   meta.providerId = toml.modelProvider;
   meta.providerName = activeProvider?.name;
@@ -265,7 +286,7 @@ function claudeSlotForModel(model: string | undefined): 'sonnet' | 'opus' | 'hai
   return undefined;
 }
 
-function appTypeMatchesHost(appType: unknown, host: HostId): boolean {
+export function appTypeMatchesHost(appType: unknown, host: HostId): boolean {
   const s = cleanValue(appType)?.toLowerCase();
   if (!s) return false;
   if (host === 'claude') return s === 'claude' || s === 'claude_code' || s === 'claude-code';
@@ -467,8 +488,12 @@ function resolveStatusPort(opts: DetectOptions, env: NodeJS.ProcessEnv, metaBase
   }
   const envPort = parseCcSwitchPortEnv(env);
   if (envPort !== undefined) return envPort;
+  const ownGatewayPort = parseNbclGatewayPortEnv(env);
   const loopbackPort = extractLoopbackPort(metaBaseUrl);
-  return loopbackPort ?? DEFAULT_CC_SWITCH_PORT;
+  if (loopbackPort !== undefined && loopbackPort !== ownGatewayPort) {
+    return loopbackPort;
+  }
+  return DEFAULT_CC_SWITCH_PORT;
 }
 
 /**

@@ -1,10 +1,16 @@
 import { ConfigError, type ProfileSet } from '@nbcl/core';
 import {
+  appTypeMatchesHost,
   cleanValue,
   collectKnownModelIds,
+  decodeModelId,
+  DEFAULT_STATUS_TIMEOUT_MS,
   detectRuntimeModel,
   extractEndpointHints,
+  extractLoopbackPort,
+  fetchCcSwitchStatusRaw,
   inferEndpointName,
+  resolveCcSwitchPort,
   sanitizeUrl,
   type HostId,
 } from '@nbcl/adapters';
@@ -74,10 +80,11 @@ function rawHostEnvUrl(host: HostId, env: NodeJS.ProcessEnv): string | undefined
 }
 
 /**
- * Resolves the upstream target for Thin Gateway (`nbcl gateway start` and future `nbcl run`):
+ * Resolves the upstream target for Thin Gateway (`nbcl gateway start` and `nbcl run`):
  * 1. Explicit `--upstream <url>`
- * 2. Live 4-tier detection (preferring CC Switch `:15721` hostBaseUrl to chain cleanly, else host direct baseUrl)
- * 3. Preset `base_url` when `--endpoint <preset>` matches a known Endpoint Overlay
+ * 2. Running CC Switch local router (`127.0.0.1:15721` or `NBCL_CC_SWITCH_PORT`) when active for this host
+ * 3. Live 4-tier detection fallback (host direct baseUrl / live-state.json)
+ * 4. Preset `base_url` when `--endpoint <preset>` matches a known Endpoint Overlay
  */
 export async function resolveGatewayUpstream(
   opts: ResolveGatewayUpstreamOptions,
@@ -100,13 +107,65 @@ export async function resolveGatewayUpstream(
     };
   }
 
+  // Probe CC Switch local router once up front so detectRuntimeModel never repeats the same loopback probe.
+  const ccPort = resolveCcSwitchPort(env);
+  const ccStatus = ccPort !== null ? await fetchCcSwitchStatusRaw(ccPort, DEFAULT_STATUS_TIMEOUT_MS) : null;
+
   const detected = await detectRuntimeModel({
     host: opts.host,
     env,
     homeDir: opts.homeDir,
+    ccSwitchPort: 0,
     knownModelIds,
     knownEndpoints,
   });
+
+  // Prefer chaining to a running CC Switch local router (:15721 / NBCL_CC_SWITCH_PORT) when active for this host.
+  if (ccPort !== null && ccStatus?.ok && ccStatus.running) {
+    const matched = ccStatus.activeTargets.find((t) => appTypeMatchesHost(t.appType, opts.host));
+    const hostAlreadyTargetsCc =
+      detected.hostBaseUrl !== undefined && extractLoopbackPort(detected.hostBaseUrl) === ccPort;
+    if (matched || hostAlreadyTargetsCc) {
+      const ccSwitchUrl = hostAlreadyTargetsCc ? detected.hostBaseUrl! : `http://127.0.0.1:${ccPort}`;
+      const decodedMatchedModel = matched?.model
+        ? decodeModelId(matched.model).canonical ?? matched.model
+        : undefined;
+      const knownEndpointSet = new Set(knownEndpoints.map((e) => e.endpoint));
+      const validatedStatusEndpoint =
+        matched?.endpoint && knownEndpointSet.has(matched.endpoint) ? matched.endpoint : undefined;
+      // Prefer inferring endpoint from the active CC Switch target before falling back to host-config detected.endpoint
+      const inferredFromMatched = matched
+        ? inferEndpointName({
+            host: opts.host,
+            baseUrl: matched.baseUrl,
+            providerName: matched.providerName,
+            providerId: matched.providerId,
+            knownEndpoints,
+          })
+        : undefined;
+      const ep =
+        opts.endpoint ??
+        validatedStatusEndpoint ??
+        inferredFromMatched ??
+        detected.endpoint ??
+        inferEndpointName({
+          host: opts.host,
+          baseUrl: detected.baseUrl,
+          providerName: detected.providerName,
+          providerId: detected.providerId,
+          providerKey: detected.providerKey,
+          knownEndpoints,
+        }) ??
+        'generic-relay';
+      return {
+        upstreamUrl: ccSwitchUrl,
+        displayUpstreamUrl: ccSwitchUrl,
+        endpoint: ep,
+        detectedModel: decodedMatchedModel ?? detected.canonicalModel ?? detected.rawModel,
+        source: `cc-switch 127.0.0.1:${ccPort} (chaining via local router)`,
+      };
+    }
+  }
 
   const targetCandidate = detected.hostBaseUrl ?? detected.baseUrl;
   if (targetCandidate) {

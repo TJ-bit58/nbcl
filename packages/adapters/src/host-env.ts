@@ -2,9 +2,9 @@ import { spawnSync } from 'node:child_process';
 import { accessSync, constants, existsSync, statSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { ConfigError } from '@nbcl/core/runtime';
-import { resolveHomeDir, resolveHostConfigDir } from './atomic-fs.js';
+import { resolveClaudeDir, resolveHomeDir, resolveHostConfigDir } from './atomic-fs.js';
 import { cleanValue, type HostId } from './decode.js';
-import { DEFAULT_CC_SWITCH_PORT, fetchCcSwitchStatusRaw, parseCcSwitchPortEnv } from './detect.js';
+import { DEFAULT_CC_SWITCH_PORT, fetchCcSwitchStatusRaw, parseCcSwitchPortEnv, safeReadJson } from './detect.js';
 
 export interface FindExecutableOptions {
   /** When true (required for Claude Code Exec Form on Windows), only accept real binaries (.exe on Windows), never .cmd/.bat shims. */
@@ -171,10 +171,25 @@ export interface CcSwitchHealthResult {
   detail: string;
 }
 
-export function resolveDoctorCcSwitchPort(env: NodeJS.ProcessEnv = process.env): number | null {
+/**
+ * Reads any existing non-secret `NO_PROXY` / `no_proxy` values from `~/.claude/settings.json#env`
+ * so `nbcl run claude` can preserve them when merging loopback bypass entries.
+ */
+export function readClaudeSettingsNoProxy(env: NodeJS.ProcessEnv = process.env): (string | undefined)[] {
+  const settings = safeReadJson(join(resolveClaudeDir(env), 'settings.json'));
+  if (!settings || !settings.env || typeof settings.env !== 'object' || Array.isArray(settings.env)) {
+    return [];
+  }
+  const sEnv = settings.env as Record<string, unknown>;
+  return [cleanValue(sEnv.NO_PROXY), cleanValue(sEnv.no_proxy)];
+}
+
+export function resolveCcSwitchPort(env: NodeJS.ProcessEnv = process.env): number | null {
   const envPort = parseCcSwitchPortEnv(env);
   return envPort !== undefined ? envPort : DEFAULT_CC_SWITCH_PORT;
 }
+
+export const resolveDoctorCcSwitchPort = resolveCcSwitchPort;
 
 /**
  * Direct node:http loopback health check to CC Switch :15721/status (bypasses system proxy / WinINET).

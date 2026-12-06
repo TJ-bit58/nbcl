@@ -177,17 +177,40 @@ export async function runHook(opts: HookRunOptions): Promise<Record<string, unkn
     return {};
   }
 
+  const envTask = cleanValue(opts.env.NBCL_TASK);
+  let effectiveTask = profiles.config.task;
+  if (envTask) {
+    if (profiles.tasks.has(envTask) || envTask === 'default') {
+      effectiveTask = envTask;
+    } else {
+      writeHookLog(
+        nbclHome,
+        'WARN',
+        `host=${opts.host} event=${event} ignoring unknown NBCL_TASK="${envTask}" (Fail-Open)`,
+        opts.env,
+      );
+    }
+  }
+
+  const envStrictRaw = cleanValue(opts.env.NBCL_STRICT_BUDGET)?.toLowerCase();
+  const effectiveStrictBudget =
+    envStrictRaw === '1' || envStrictRaw === 'true'
+      ? true
+      : envStrictRaw === '0' || envStrictRaw === 'false'
+        ? false
+        : (profiles.config.strict_budget ?? false);
+
   const resolved = resolveProfiles(profiles, {
     host: opts.host,
     model: resolveDetectedModelInput(detection) ?? 'generic-external',
     endpoint: detection.endpoint,
     baseUrl: detection.baseUrl,
-    task: profiles.config.task,
+    task: effectiveTask,
   });
   const hasLocalProbe = hasLocalProbeCapabilities(resolved);
 
   const composed = composeRules(profiles.rules.values(), resolved, {
-    strictBudget: profiles.config.strict_budget ?? false,
+    strictBudget: effectiveStrictBudget,
     budgetTokens: profiles.config.budget_tokens,
   });
 
