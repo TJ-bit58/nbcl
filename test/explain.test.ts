@@ -29,8 +29,10 @@ describe('nbcl explain (Seam 1: CLI subprocess)', () => {
       expect(s.nbcl(['explain', '--endpoint', 'nowhere']).code).toBe(2);
     });
 
-    it('planned subcommands exit 1 (runtime), not 0', () => {
-      expect(sandbox().nbcl(['eval']).code).toBe(1);
+    it('all 8 MVP subcommands are wired (no planned placeholders in --help)', () => {
+      const help = sandbox().nbcl(['--help']);
+      expect(help.code).toBe(0);
+      expect(help.stdout).not.toContain('(planned)');
     });
 
     it('text output is plain ASCII without ANSI when not a TTY', () => {

@@ -1,0 +1,17 @@
+{
+  "name": "@nbcl/eval",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "files": ["dist"],
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@nbcl/adapters": "workspace:*",
+    "@nbcl/core": "workspace:*",
+    "yaml": "^2.5.0",
+    "zod": "^3.23.8"
+  }
+}

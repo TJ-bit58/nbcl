@@ -1,5 +1,6 @@
 import { EXIT_OK, EXIT_RUNTIME, EXIT_USAGE, NbclError, redact } from '@nbcl/core';
 import { runDoctor } from './doctor.js';
+import { runEvalCommand } from './eval.js';
 import { runExplain } from './explain.js';
 import { useColor } from './format.js';
 import { runGateway } from './gateway.js';
@@ -22,7 +23,7 @@ Core commands:
 
 Advanced commands:
   gateway      Start the local thin gateway (same-protocol passthrough & normalizer)
-  eval         Run the B/C benchmark (planned)
+  eval         Run deterministic B/C headless benchmarks and evaluate MVP gate
 
 Exit codes: 0 success, 1 runtime/I-O error, 2 argument or schema error, 3 doctor/eval gate failed.
 Run "nbcl <command> --help" for command options.
@@ -32,8 +33,6 @@ export interface Io {
   write(stream: 'stdout' | 'stderr', text: string): void;
   isTTY: boolean;
 }
-
-const PLANNED = new Set(['eval']);
 
 /** Runs the CLI. Every byte written passes through the zero-secret redaction pipeline. */
 export async function run(argv: string[], env: NodeJS.ProcessEnv, cwd: string, io: Io): Promise<number> {
@@ -77,9 +76,10 @@ export async function run(argv: string[], env: NodeJS.ProcessEnv, cwd: string, i
     if (cmd === 'gateway') {
       return await runGateway(rest, { cwd, env, color, writeStdout: out });
     }
-    if (PLANNED.has(cmd)) {
-      err(`nbcl ${cmd}: not implemented in this build yet.\n`);
-      return EXIT_RUNTIME;
+    if (cmd === 'eval') {
+      const result = await runEvalCommand(rest, { cwd, env, color });
+      out(result.stdout);
+      return result.exitCode;
     }
     err(`Unknown command "${cmd}".\n\n${HELP}`);
     return EXIT_USAGE;

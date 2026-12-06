@@ -6,3 +6,4 @@ export * from './host-config.js';
 export * from './codex-profile.js';
 export * from './doctor.js';
 export * from './probe.js';
+export * from './process-exec.js';

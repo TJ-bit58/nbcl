@@ -8,6 +8,7 @@
   "dependencies": {
     "@nbcl/adapters": "workspace:*",
     "@nbcl/core": "workspace:*",
+    "@nbcl/eval": "workspace:*",
     "@nbcl/gateway": "workspace:*",
     "@nbcl/hook-runner": "workspace:*"
   }

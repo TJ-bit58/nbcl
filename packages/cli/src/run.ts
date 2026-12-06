@@ -1,4 +1,3 @@
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -6,8 +5,11 @@ import {
   CODEX_NBCL_PROFILE_NAME,
   ensureCodexNbclProfile,
   findExecutableOnPath,
+  isWindowsBatchShim,
+  killProcessTree,
   readClaudeSettingsNoProxy,
   resolveNbclHome,
+  spawnHostBinary,
   type HostId,
 } from '@nbcl/adapters';
 import {
@@ -193,11 +195,6 @@ export function mergeNoProxyEnv(
   return { env: nextEnv, value: merged };
 }
 
-function quoteCmdArg(arg: string): string {
-  if (/^[A-Za-z0-9_./:=+-]+$/.test(arg)) return arg;
-  return '"' + arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1') + '"';
-}
-
 function signalExitCode(signal: NodeJS.Signals | null): number {
   if (signal === 'SIGINT') return 130;
   if (signal === 'SIGTERM') return 143;
@@ -212,30 +209,14 @@ export async function spawnHostProcess(opts: {
   env: NodeJS.ProcessEnv;
   onCleanup?: () => Promise<void> | void;
 }): Promise<number> {
-  const isWinCmd = process.platform === 'win32' && /\.(cmd|bat)$/i.test(opts.binaryPath);
-  let child: ChildProcess;
-
-  if (isWinCmd) {
-    const comspec =
-      opts.env.ComSpec ||
-      opts.env.COMSPEC ||
-      process.env.ComSpec ||
-      join(opts.env.SystemRoot || process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe');
-    const quotedArgs = opts.args.map(quoteCmdArg).join(' ');
-    const cmdLine = quotedArgs ? `""${opts.binaryPath}" ${quotedArgs}"` : `""${opts.binaryPath}""`;
-    child = spawn(comspec, ['/d', '/s', '/c', cmdLine], {
-      cwd: opts.cwd,
-      env: opts.env,
-      stdio: 'inherit',
-      windowsVerbatimArguments: true,
-    });
-  } else {
-    child = spawn(opts.binaryPath, opts.args, {
-      cwd: opts.cwd,
-      env: opts.env,
-      stdio: 'inherit',
-    });
-  }
+  const isWinCmd = isWindowsBatchShim(opts.binaryPath);
+  const child = spawnHostBinary({
+    binaryPath: opts.binaryPath,
+    args: opts.args,
+    cwd: opts.cwd,
+    env: opts.env,
+    stdio: 'inherit',
+  });
 
   let cleanupRan = false;
   const runCleanup = async (): Promise<void> => {
@@ -259,16 +240,7 @@ export async function spawnHostProcess(opts: {
           if (sig === 'SIGINT' && process.stdin.isTTY && sigintCount === 1) {
             return;
           }
-          const systemRoot = opts.env.SystemRoot || process.env.SystemRoot || 'C:\\Windows';
-          const taskkill = join(systemRoot, 'System32', 'taskkill.exe');
-          const tk = spawnSync(taskkill, ['/PID', String(child.pid), '/T', '/F'], {
-            stdio: 'ignore',
-            timeout: 3000,
-            windowsHide: true,
-          });
-          if (tk.error) {
-            child.kill(sig);
-          } else {
+          if (killProcessTree(child, opts.env, sig)) {
             forceKilledSignal = sig;
           }
         } else {
@@ -285,13 +257,27 @@ export async function spawnHostProcess(opts: {
   process.on('SIGINT', onSigInt);
   process.on('SIGTERM', onSigTerm);
 
+  const rawTimeout = opts.env.NBCL_RUN_TIMEOUT_MS?.trim();
+  const runTimeoutMs = rawTimeout && /^\d+$/.test(rawTimeout) ? Number(rawTimeout) : 0;
+  let timedOut = false;
+  let timeoutTimer: NodeJS.Timeout | undefined;
+  if (runTimeoutMs > 0) {
+    timeoutTimer = setTimeout(() => {
+      timedOut = true;
+      forwardSignal('SIGTERM');
+    }, runTimeoutMs);
+    timeoutTimer.unref();
+  }
+
   try {
     return await new Promise<number>((resolveCode, rejectCode) => {
       child.once('error', (err) => {
         rejectCode(new NbclError(`Failed to launch host executable "${opts.binaryPath}": ${err.message}`, EXIT_RUNTIME));
       });
       child.once('close', (code, signal) => {
-        if (signal) {
+        if (timedOut) {
+          resolveCode(124);
+        } else if (signal) {
           resolveCode(signalExitCode(signal));
         } else if (forceKilledSignal) {
           resolveCode(signalExitCode(forceKilledSignal));
@@ -303,6 +289,7 @@ export async function spawnHostProcess(opts: {
       });
     });
   } finally {
+    if (timeoutTimer) clearTimeout(timeoutTimer);
     process.off('SIGINT', onSigInt);
     process.off('SIGTERM', onSigTerm);
     await runCleanup();
