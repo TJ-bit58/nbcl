@@ -42,6 +42,28 @@ describe('nbcl explain (Seam 1: CLI subprocess)', () => {
       expect(rep.diagnostics.join('\n')).toContain('Alias mapping');
     });
 
+    it('infers the model when an endpoint has a single overlay', () => {
+      const rep = sandbox().json(['--endpoint', 'opencode-go']);
+      expect(rep.model.profile.id).toBe('deepseek');
+      expect(rep.endpoint.model_id).toBe('deepseek-v4-flash');
+    });
+
+    it('applies_to filters by host, model_family, capability and task', () => {
+      const s = sandbox();
+      s.projectFile('rules/only-codex.md', ruleMd('only-codex', 'Codex only.', 'applies_to:\n  host: [codex]\n'));
+      s.projectFile('rules/only-generic.md', ruleMd('only-generic', 'Generic only.', 'applies_to:\n  model_family: [generic]\n'));
+      s.projectFile('rules/cap-supported.md', ruleMd('cap-supported', 'Needs thinking.', 'applies_to:\n  capability:\n    thinking: [supported]\n'));
+      s.projectFile('rules/only-review.md', ruleMd('only-review', 'Review only.', 'applies_to:\n  task: [review]\n'));
+      const claudeGeneric = ruleIds(s.json([]));
+      expect(claudeGeneric).toContain('only-generic');
+      expect(claudeGeneric).not.toContain('only-codex');
+      expect(claudeGeneric).not.toContain('cap-supported');
+      expect(claudeGeneric).not.toContain('only-review');
+      const codexDeepseek = ruleIds(s.json(['--host', 'codex', '--model', 'deepseek', '--task', 'review']));
+      expect(codexDeepseek).toEqual(expect.arrayContaining(['only-codex', 'cap-supported', 'only-review']));
+      expect(codexDeepseek).not.toContain('only-generic');
+    });
+
     it('falls back to generic-external for unknown models', () => {
       const rep = sandbox().json(['--model', 'mystery-9']);
       expect(rep.model.profile.id).toBe('generic-external');

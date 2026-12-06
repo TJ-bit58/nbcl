@@ -43,8 +43,21 @@ export function resolveProfiles(set: ProfileSet, cli: ResolveRequest): Resolved 
     throw new ConfigError(`Unknown task "${taskId}". Available tasks: ${[...set.tasks.keys()].sort().join(', ')}`);
   }
 
-  const requestedModel = cli.model ?? set.config.model ?? DEFAULT_MODEL;
   const endpointName = cli.endpoint ?? set.config.endpoint;
+  let requestedModel = cli.model ?? set.config.model;
+  if (!requestedModel && endpointName) {
+    // No model given: infer it only when the endpoint has exactly one overlay.
+    const onEndpoint = [...set.endpoints.values()].filter((o) => o.endpoint === endpointName);
+    if (onEndpoint.length === 1) {
+      requestedModel = onEndpoint[0]!.model_id;
+      diagnostics.push(`Model inferred from endpoint "${endpointName}": ${requestedModel}`);
+    } else if (onEndpoint.length > 1) {
+      throw new ConfigError(
+        `Endpoint "${endpointName}" has several overlays; pass --model (one of: ${onEndpoint.map((o) => o.model_id).sort().join(', ')})`,
+      );
+    }
+  }
+  requestedModel ??= DEFAULT_MODEL;
 
   let overlay: EndpointOverlay | undefined;
   if (endpointName) {
