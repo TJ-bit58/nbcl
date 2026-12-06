@@ -33,6 +33,10 @@
       "type": "integer",
       "exclusiveMinimum": 0,
       "description": "Prompt Addendum token budget threshold."
+    },
+    "force_on_native": {
+      "type": "boolean",
+      "description": "Force NBCL rules and guardrails even when connected directly to an official native model."
     }
   },
   "additionalProperties": false

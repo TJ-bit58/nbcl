@@ -1,7 +1,16 @@
 import { parseArgs } from 'node:util';
 import {
+  collectKnownModelIds,
+  detectRuntimeModel,
+  extractEndpointHints,
+  type DetectionResult,
+  type HostId,
+  type TierTrace,
+} from '@nbcl/adapters';
+import {
   composeRules,
   ConfigError,
+  DEFAULT_HOST,
   envPresence,
   loadProfiles,
   resolveProfiles,
@@ -14,6 +23,23 @@ export interface ExplainContext {
   cwd: string;
   env: NodeJS.ProcessEnv;
   color: boolean;
+}
+
+export interface ExplainDetectionSummary {
+  mode: 'offline' | 'live';
+  decision: 'offline-simulation' | DetectionResult['decision'];
+  reason: string;
+  tier: 1 | 2 | 3 | 4 | null;
+  source: string;
+  raw_model: string | null;
+  canonical_model: string | null;
+  endpoint: string | null;
+  base_url: string | null;
+  provider_name: string | null;
+  provider_key: string | null;
+  via_aggregation: boolean;
+  suggest_probe: boolean;
+  tiers: TierTrace[];
 }
 
 export function parseExplainArgs(argv: string[]) {
@@ -43,22 +69,35 @@ export function parseExplainArgs(argv: string[]) {
 export const EXPLAIN_HELP = `Usage: nbcl explain [options]
 
 Show the resolved profiles, matched Behavior Rules, Prompt Manifest and token
-budget for a host/model/endpoint/task, offline.
+budget. Uses live 4-tier zero-secret detection when --model and --endpoint are
+omitted, or runs in offline simulation mode when overrides are provided.
 
 Options:
   --host <claude|codex>   Target host (default: claude)
-  --model <id>            Model id or alias (default: generic-external)
-  --endpoint <name>       Endpoint name for the capability overlay
+  --model <id>            Model id or alias (offline simulation override)
+  --endpoint <name>       Endpoint name for the capability overlay (offline override)
   --task <name>           Task profile (default: default)
   --strict-budget         Trim lowest-priority rules to fit the token budget
   --json                  Machine-readable JSON output
   -h, --help              Show this help
 `;
 
-export function buildReport(r: Resolved, c: Composition, env: NodeJS.ProcessEnv, layers: string[]) {
-  const diagnostics = [...r.diagnostics, ...c.warnings];
+function toAscii(text: string): string {
+  return text.replace(/[^\x20-\x7e]/g, '?');
+}
+
+export function buildReport(
+  r: Resolved,
+  c: Composition,
+  env: NodeJS.ProcessEnv,
+  layers: string[],
+  detection: ExplainDetectionSummary,
+  extraDiagnostics: string[] = [],
+) {
+  const diagnostics = [...extraDiagnostics, ...r.diagnostics, ...c.warnings];
   return {
     layers,
+    detection,
     host: r.host,
     model: { requested: r.requestedModel, profile: r.model },
     endpoint: r.overlay ?? null,
@@ -85,6 +124,8 @@ export function renderText(rep: ExplainReport, color: boolean): string {
   const h = (t: string): string => heading(t, color);
   const out: string[] = [];
   out.push(h('NBCL explain'), '');
+  const tierLabel = rep.detection.tier ? `tier ${rep.detection.tier} (${rep.detection.source})` : rep.detection.source;
+  out.push(`Detection: ${rep.detection.mode} | ${rep.detection.decision} | ${toAscii(tierLabel)}`);
   out.push(`Host:      ${rep.host.id} (${rep.host.name})`);
   const alias = rep.model.requested !== rep.model.profile.id ? ` (requested: ${rep.model.requested})` : '';
   out.push(`Model:     ${rep.model.profile.id}${alias}, family ${rep.model.profile.family}`);
@@ -95,14 +136,38 @@ export function renderText(rep: ExplainReport, color: boolean): string {
   out.push(`Task:      ${rep.task.id}`);
   out.push(`Layers:    ${rep.layers.join(' < ')}`, '');
 
+  if (rep.detection.tiers.length > 0) {
+    out.push(h('Detection Chain'));
+    out.push(
+      table(
+        ['Tier', 'Source', 'Status', 'Detail'],
+        rep.detection.tiers.map((t) => [
+          `T${t.tier}`,
+          t.name,
+          t.status,
+          toAscii(t.detail ?? '-'),
+        ]),
+      ),
+      '',
+    );
+  }
+
   out.push(h('Capability Registry'));
   const caps = Object.entries(rep.capabilities).sort(([a], [b]) => a.localeCompare(b));
-  out.push(caps.length ? table(['Capability', 'Status', 'Source'], caps.map(([k, v]) => [k, v.status, v.source])) : '(none declared; all unknown)', '');
+  out.push(
+    caps.length
+      ? table(['Capability', 'Status', 'Source'], caps.map(([k, v]) => [k, v.status, v.source]))
+      : '(none declared; all unknown)',
+    '',
+  );
 
   out.push(h('Behavior Rules (applied)'));
   out.push(
     rep.rules.length
-      ? table(['Rule', 'Priority', 'Tokens', 'Evidence'], rep.rules.map((x) => [x.id, String(x.priority), String(x.tokens), x.evidence]))
+      ? table(
+          ['Rule', 'Priority', 'Tokens', 'Evidence'],
+          rep.rules.map((x) => [x.id, String(x.priority), String(x.tokens), x.evidence]),
+        )
       : '(none)',
     '',
   );
@@ -118,21 +183,96 @@ export function renderText(rep: ExplainReport, color: boolean): string {
     '',
   );
   if (rep.diagnostics.length) {
-    out.push(h('Diagnostics'), ...rep.diagnostics.map((d) => `- ${d}`), '');
+    out.push(h('Diagnostics'), ...rep.diagnostics.map((d) => `- ${toAscii(d)}`), '');
   }
   out.push(h('Environment'), ...Object.entries(rep.env).map(([k, v]) => `${k}=${v}`));
   return out.join('\n') + '\n';
 }
 
-export function runExplain(argv: string[], ctx: ExplainContext): { stdout: string } {
+export async function runExplain(argv: string[], ctx: ExplainContext): Promise<{ stdout: string }> {
   const v = parseExplainArgs(argv);
   if (v.help) return { stdout: EXPLAIN_HELP };
   const set = loadProfiles({ repoDir: ctx.cwd, env: ctx.env });
-  const resolved = resolveProfiles(set, { host: v.host, model: v.model, endpoint: v.endpoint, task: v.task });
+
+  const hostId = v.host ?? set.config.host ?? DEFAULT_HOST;
+  if (!set.hosts.has(hostId)) {
+    throw new ConfigError(`Unknown host "${hostId}". Available hosts: ${[...set.hosts.keys()].sort().join(', ')}`);
+  }
+
+  const offlineOverride = v.model !== undefined || v.endpoint !== undefined;
+  let detection: ExplainDetectionSummary;
+  let effectiveModel = v.model;
+  let effectiveEndpoint = v.endpoint;
+  const extraDiagnostics: string[] = [];
+
+  if (offlineOverride || (hostId !== 'claude' && hostId !== 'codex')) {
+    detection = {
+      mode: 'offline',
+      decision: 'offline-simulation',
+      reason: offlineOverride ? 'cli-override' : 'non-detectable-host',
+      tier: null,
+      source: offlineOverride ? 'cli-flags' : 'config',
+      raw_model: v.model ?? null,
+      canonical_model: v.model ?? null,
+      endpoint: v.endpoint ?? null,
+      base_url: null,
+      provider_name: null,
+      provider_key: null,
+      via_aggregation: false,
+      suggest_probe: false,
+      tiers: [],
+    };
+  } else {
+    const live = await detectRuntimeModel({
+      host: hostId as HostId,
+      env: ctx.env,
+      knownModelIds: collectKnownModelIds(set),
+      knownEndpoints: extractEndpointHints(set),
+      forceOnNative: set.config.force_on_native === true,
+    });
+
+    detection = {
+      mode: 'live',
+      decision: live.decision,
+      reason: live.reason,
+      tier: live.tier,
+      source: live.source,
+      raw_model: live.rawModel ?? null,
+      canonical_model: live.canonicalModel ?? null,
+      endpoint: live.endpoint ?? null,
+      base_url: live.baseUrl ?? null,
+      provider_name: live.providerName ?? null,
+      provider_key: live.providerKey ?? null,
+      via_aggregation: live.viaAggregation,
+      suggest_probe: live.suggestProbe,
+      tiers: live.tiers,
+    };
+
+    if (live.decision === 'apply' || live.decision === 'degraded-generic') {
+      effectiveModel = live.canonicalModel;
+      effectiveEndpoint = live.endpoint;
+      if (live.suggestProbe) {
+        extraDiagnostics.push(
+          'Live detection degraded to generic-external (unverified external endpoint); run "nbcl probe" to measure capabilities.',
+        );
+      }
+    } else if (live.decision === 'auto-bypass') {
+      extraDiagnostics.push(
+        `Live detection: official native direct (${live.canonicalModel ?? hostId}) -> Auto-Bypass active in Hook Runner (set force_on_native: true to force rules).`,
+      );
+    }
+  }
+
+  const resolved = resolveProfiles(set, {
+    host: hostId,
+    model: effectiveModel,
+    endpoint: effectiveEndpoint,
+    task: v.task,
+  });
   const composed = composeRules(set.rules.values(), resolved, {
     strictBudget: v['strict-budget'] ?? set.config.strict_budget ?? false,
     budgetTokens: set.config.budget_tokens,
   });
-  const report = buildReport(resolved, composed, ctx.env, set.layers);
+  const report = buildReport(resolved, composed, ctx.env, set.layers, detection, extraDiagnostics);
   return { stdout: v.json ? JSON.stringify(report, null, 2) + '\n' : renderText(report, ctx.color) };
 }

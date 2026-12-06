@@ -24,8 +24,17 @@ importers:
         specifier: ^2.9.1
         version: 2.9.1
 
+  packages/adapters:
+    dependencies:
+      '@nbcl/core':
+        specifier: workspace:*
+        version: link:../core
+
   packages/cli:
     dependencies:
+      '@nbcl/adapters':
+        specifier: workspace:*
+        version: link:../adapters
       '@nbcl/core':
         specifier: workspace:*
         version: link:../core
@@ -38,6 +47,22 @@ importers:
       zod:
         specifier: ^3.23.8
         version: 3.25.76
+
+  packages/hook-runner:
+    dependencies:
+      '@nbcl/adapters':
+        specifier: workspace:*
+        version: link:../adapters
+      '@nbcl/core':
+        specifier: workspace:*
+        version: link:../core
+      yaml:
+        specifier: ^2.5.0
+        version: 2.9.1
+    devDependencies:
+      esbuild:
+        specifier: ^0.21.5
+        version: 0.21.5
 
 packages:
 

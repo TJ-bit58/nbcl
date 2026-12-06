@@ -1,5 +1,14 @@
-import { describe, expect, it } from 'vitest';
+import http from 'node:http';
+import { afterEach, describe, expect, it } from 'vitest';
 import { ruleIds, ruleMd, sandbox, skippedIds } from './helpers.js';
+
+const mockServers: http.Server[] = [];
+afterEach(async () => {
+  while (mockServers.length) {
+    const srv = mockServers.pop()!;
+    await new Promise<void>((r) => srv.close(() => r()));
+  }
+});
 
 describe('nbcl explain (Seam 1: CLI subprocess)', () => {
   describe('CLI surface and exit codes', () => {
@@ -262,6 +271,103 @@ describe('nbcl explain (Seam 1: CLI subprocess)', () => {
       const s = sandbox();
       expect(s.nbcl(['--help']).stdout).not.toContain('show-secrets');
       expect(s.nbcl(['explain', '--show-secrets']).code).toBe(2);
+    });
+  });
+
+  describe('live 4-tier runtime detection reuse (when offline overrides are omitted)', () => {
+    it('uses live Tier 2 CC Switch /status when --model and --endpoint are omitted', async () => {
+      const srv = http.createServer((req, res) => {
+        if (req.url === '/status') {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              running: true,
+              port: 15721,
+              active_targets: [
+                {
+                  app_type: 'claude',
+                  provider_name: 'DeepSeek',
+                  provider_id: 'deepseek-official',
+                  model: 'deepseek-v4-pro',
+                },
+              ],
+            }),
+          );
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      });
+      mockServers.push(srv);
+      await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+      const port = (srv.address() as { port: number }).port;
+
+      const s = sandbox();
+      const rep = await s.jsonAsync([], {
+        ANTHROPIC_BASE_URL: `http://127.0.0.1:${port}`,
+        NBCL_CC_SWITCH_PORT: String(port),
+      });
+      expect(rep.detection).toMatchObject({
+        mode: 'live',
+        decision: 'apply',
+        tier: 2,
+        canonical_model: 'deepseek-v4-pro',
+      });
+      expect(rep.model.profile.id).toBe('deepseek');
+      expect(rep.endpoint?.endpoint).toBe('deepseek-official');
+      expect(ruleIds(rep)).toContain('thinking-model-convergence');
+
+      // Text output remains strict 7-bit ASCII and displays live detection summary
+      const txt = await s.nbclAsync(['explain'], {
+        ANTHROPIC_BASE_URL: `http://127.0.0.1:${port}`,
+        NBCL_CC_SWITCH_PORT: String(port),
+      });
+      expect(txt.code).toBe(0);
+      expect(txt.stdout).toMatch(/^[\x00-\x7f]*$/);
+      expect(txt.stdout).toContain('Detection:');
+      expect(txt.stdout).toContain('Detection Chain');
+      expect(txt.stdout).toContain('tier 2');
+      expect(txt.stdout).toContain('T2');
+    });
+
+    it('uses live Tier 3 host metadata (and Tier 4 live-state.json) without leaking secrets', () => {
+      const s = sandbox();
+      const secret = 'sk-explain-live-secret-9999';
+      s.homeFile(
+        '.claude/settings.json',
+        JSON.stringify({
+          env: {
+            ANTHROPIC_API_KEY: secret,
+            ANTHROPIC_BASE_URL: 'https://opencode.ai/inference/go',
+            ANTHROPIC_MODEL: '', // empty tombstone
+            ANTHROPIC_DEFAULT_SONNET_MODEL_DESCRIPTION: 'OpenCode Go · kimi-k3.1-pro',
+          },
+        }),
+      );
+      const rep = s.json([], { ANTHROPIC_API_KEY: secret });
+      expect(rep.detection).toMatchObject({
+        mode: 'live',
+        decision: 'apply',
+        tier: 3,
+      });
+      expect(rep.model.profile.id).toBe('kimi');
+      expect(rep.endpoint?.endpoint).toBe('opencode-go');
+      expect(JSON.stringify(rep)).not.toContain(secret);
+
+      // Offline --model override skips live detection
+      const offline = s.json(['--model', 'glm-5.4']);
+      expect(offline.detection.mode).toBe('offline');
+      expect(offline.model.profile.id).toBe('glm');
+    });
+
+    it('reports Auto-Bypass when live detection sees official native direct model', () => {
+      const s = sandbox();
+      const rep = s.json([], { ANTHROPIC_MODEL: 'claude-sonnet-4-6', ANTHROPIC_BASE_URL: '' });
+      expect(rep.detection).toMatchObject({
+        mode: 'live',
+        decision: 'auto-bypass',
+      });
+      expect(rep.diagnostics.join('\n')).toMatch(/Auto-Bypass/i);
     });
   });
 });

@@ -5,5 +5,8 @@
   "bin": { "nbcl": "dist/bin.js" },
   "files": ["dist"],
   "scripts": { "build": "tsc -p tsconfig.json" },
-  "dependencies": { "@nbcl/core": "workspace:*" }
+  "dependencies": {
+    "@nbcl/adapters": "workspace:*",
+    "@nbcl/core": "workspace:*"
+  }
 }

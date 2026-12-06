@@ -3,7 +3,7 @@ import { writeSync } from 'node:fs';
 import { run } from './main.js';
 
 const fd = { stdout: 1, stderr: 2 } as const;
-const code = run(process.argv.slice(2), process.env, process.cwd(), {
+const code = await run(process.argv.slice(2), process.env, process.cwd(), {
   isTTY: !!process.stdout.isTTY,
   write(stream, text) {
     // Synchronous write: output is complete before the process exits.

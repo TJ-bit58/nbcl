@@ -183,6 +183,10 @@ export const ConfigFile = z
     task: z.string().min(1).optional().describe('Explicit task profile override (default: default).'),
     strict_budget: z.boolean().optional().describe('Enable deterministic rule trimming when over budget_tokens.'),
     budget_tokens: z.number().int().positive().optional().describe('Prompt Addendum token budget threshold.'),
+    force_on_native: z
+      .boolean()
+      .optional()
+      .describe('Force NBCL rules and guardrails even when connected directly to an official native model.'),
   })
   .strict();
 export type ConfigFile = z.infer<typeof ConfigFile>;

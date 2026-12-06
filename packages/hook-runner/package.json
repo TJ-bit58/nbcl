@@ -1,0 +1,19 @@
+{
+  "name": "@nbcl/hook-runner",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "files": ["dist"],
+  "scripts": {
+    "build": "node scripts/build-bundle.mjs"
+  },
+  "dependencies": {
+    "@nbcl/adapters": "workspace:*",
+    "@nbcl/core": "workspace:*",
+    "yaml": "^2.5.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.21.5"
+  }
+}

@@ -1,0 +1,779 @@
+import { existsSync, readFileSync } from 'node:fs';
+import http from 'node:http';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import type { ProfileSet } from '@nbcl/core/runtime';
+import {
+  cleanValue,
+  decodeModelId,
+  extractLoopbackPort,
+  inferEndpointName,
+  isLoopbackUrl,
+  isNativeModelId,
+  isOfficialProviderName,
+  isOfficialUrl,
+  parseModelDescription,
+  sanitizeUrl,
+  type HostId,
+  type KnownEndpointHint,
+  type ParsedModelDescription,
+} from './decode.js';
+
+export type DetectionDecision =
+  | 'apply'
+  | 'degraded-generic'
+  | 'auto-bypass'
+  | 'no-signal-bypass';
+
+export interface TierTrace {
+  tier: 1 | 2 | 3 | 4;
+  name: 'stdin-model' | 'cc-switch-status' | 'host-metadata' | 'cc-switch-live-state';
+  status: 'hit' | 'miss' | 'skipped' | 'timeout' | 'unreachable';
+  detail?: string;
+}
+
+export interface DetectOptions {
+  host: HostId;
+  stdinModel?: unknown;
+  env?: NodeJS.ProcessEnv;
+  homeDir?: string;
+  ccSwitchPort?: number;
+  /** Hard timeout in ms for GET http://127.0.0.1:<port>/status (default 180ms; spec 150-200ms). */
+  statusTimeoutMs?: number;
+  knownModelIds?: ReadonlySet<string>;
+  knownEndpoints?: KnownEndpointHint[];
+  forceOnNative?: boolean;
+}
+
+export interface DetectionResult {
+  decision: DetectionDecision;
+  reason: string;
+  tier: 1 | 2 | 3 | 4 | null;
+  source: string;
+  rawModel?: string;
+  canonicalModel?: string;
+  endpoint?: string;
+  baseUrl?: string;
+  providerName?: string;
+  providerId?: string;
+  providerKey?: string;
+  viaAggregation: boolean;
+  suggestProbe: boolean;
+  tiers: TierTrace[];
+}
+
+export const DEFAULT_CC_SWITCH_PORT = 15721;
+export const DEFAULT_STATUS_TIMEOUT_MS = 180;
+
+interface CcSwitchTarget {
+  providerName?: string;
+  providerId?: string;
+  model?: string;
+  endpoint?: string;
+  baseUrl?: string;
+}
+
+interface StatusProbeResult {
+  status: 'hit' | 'miss' | 'timeout' | 'unreachable';
+  target?: CcSwitchTarget;
+  detail?: string;
+}
+
+interface HostMetadata {
+  baseUrl?: string;
+  model?: string;
+  providerName?: string;
+  providerId?: string;
+  slotModels: Partial<Record<'sonnet' | 'opus' | 'haiku' | 'fable', string>>;
+  slotDescriptions: Partial<Record<'sonnet' | 'opus' | 'haiku' | 'fable', ParsedModelDescription>>;
+}
+
+interface LiveStateHostEntry {
+  mode?: 'direct' | 'proxy';
+  attached?: boolean;
+  proxyRoute?: string;
+  providerId?: string;
+  providerName?: string;
+  model?: string;
+  baseUrl?: string;
+  stackKeys: Record<string, string>;
+}
+
+function safeReadJson(filePath: string): Record<string, unknown> | undefined {
+  try {
+    if (!existsSync(filePath)) return undefined;
+    const raw = readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
+    const parsed: unknown = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function unquoteTomlString(raw: string): string | undefined {
+  const s = raw.trim();
+  if (s.startsWith('"') && s.endsWith('"') && s.length >= 2) {
+    return cleanValue(s.slice(1, -1).replace(/\\"/g, '"').replace(/\\\\/g, '\\'));
+  }
+  if (s.startsWith("'") && s.endsWith("'") && s.length >= 2) {
+    return cleanValue(s.slice(1, -1));
+  }
+  return undefined;
+}
+
+function stripTomlComment(line: string): string {
+  let inDouble = false;
+  let inSingle = false;
+  let escaped = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i]!;
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (inDouble && ch === '\\') {
+      escaped = true;
+      continue;
+    }
+    if (!inSingle && ch === '"') inDouble = !inDouble;
+    else if (!inDouble && ch === "'") inSingle = !inSingle;
+    else if (!inDouble && !inSingle && ch === '#') return line.slice(0, i);
+  }
+  return line;
+}
+
+/**
+ * Whitelist-only reader for ~/.codex/config.toml.
+ * Strictly ignores all credential fields (experimental_bearer_token, env_key, auth, http_headers).
+ */
+function readCodexConfigMetadata(configPath: string): {
+  model?: string;
+  modelProvider?: string;
+  openaiBaseUrl?: string;
+  providers: Record<string, { name?: string; baseUrl?: string }>;
+} {
+  const out: {
+    model?: string;
+    modelProvider?: string;
+    openaiBaseUrl?: string;
+    providers: Record<string, { name?: string; baseUrl?: string }>;
+  } = { providers: {} };
+
+  let text: string;
+  try {
+    if (!existsSync(configPath)) return out;
+    text = readFileSync(configPath, 'utf8').replace(/^\uFEFF/, '');
+  } catch {
+    return out;
+  }
+
+  let section = '';
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = stripTomlComment(rawLine).trim();
+    if (!line) continue;
+    const sec = /^\[([^\]]+)\]$/.exec(line);
+    if (sec) {
+      section = sec[1]!.trim();
+      continue;
+    }
+    const kv = /^([A-Za-z0-9_-]+)\s*=\s*(.+)$/.exec(line);
+    if (!kv) continue;
+    const key = kv[1]!;
+    const val = unquoteTomlString(kv[2]!);
+    if (!val) continue;
+
+    if (section === '') {
+      if (key === 'model') out.model = val;
+      else if (key === 'model_provider') out.modelProvider = val;
+      else if (key === 'openai_base_url') out.openaiBaseUrl = sanitizeUrl(val);
+    } else {
+      const provMatch = /^model_providers\.([A-Za-z0-9_-]+)$/.exec(section);
+      if (provMatch) {
+        const pid = provMatch[1]!;
+        const entry = (out.providers[pid] ??= {});
+        if (key === 'name') entry.name = val;
+        else if (key === 'base_url') entry.baseUrl = sanitizeUrl(val);
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Tier 3: Whitelist-only extraction of non-secret host metadata.
+ * Empty-string tombstones ("") are uniformly treated as unset.
+ * Never reads or returns any API key, bearer token, or auth secret.
+ */
+function readHostMetadata(host: HostId, env: NodeJS.ProcessEnv, homeDir: string): HostMetadata {
+  const meta: HostMetadata = { slotModels: {}, slotDescriptions: {} };
+
+  if (host === 'claude') {
+    const claudeDir = cleanValue(env.CLAUDE_CONFIG_DIR) ?? join(homeDir, '.claude');
+    const settings = safeReadJson(join(claudeDir, 'settings.json'));
+    const sEnv =
+      settings && settings.env && typeof settings.env === 'object' && !Array.isArray(settings.env)
+        ? (settings.env as Record<string, unknown>)
+        : {};
+
+    const pick = (key: string): string | undefined => cleanValue(env[key]) ?? cleanValue(sEnv[key]);
+
+    meta.baseUrl = sanitizeUrl(pick('ANTHROPIC_BASE_URL'));
+    meta.model =
+      pick('ANTHROPIC_MODEL') ??
+      cleanValue(settings?.model) ??
+      pick('ANTHROPIC_DEFAULT_MODEL');
+
+    const slots = [
+      ['sonnet', 'SONNET'],
+      ['opus', 'OPUS'],
+      ['haiku', 'HAIKU'],
+      ['fable', 'FABLE'],
+    ] as const;
+
+    for (const [slot, upper] of slots) {
+      const slotModel = pick(`ANTHROPIC_DEFAULT_${upper}_MODEL`);
+      if (slotModel) meta.slotModels[slot] = slotModel;
+      const parsed = parseModelDescription(pick(`ANTHROPIC_DEFAULT_${upper}_MODEL_DESCRIPTION`));
+      if (parsed) meta.slotDescriptions[slot] = parsed;
+    }
+    return meta;
+  }
+
+  // Codex CLI non-secret metadata
+  const codexDir = cleanValue(env.CODEX_HOME) ?? join(homeDir, '.codex');
+  const toml = readCodexConfigMetadata(join(codexDir, 'config.toml'));
+  const activeProvider = toml.modelProvider ? toml.providers[toml.modelProvider] : undefined;
+
+  meta.baseUrl = sanitizeUrl(cleanValue(env.OPENAI_BASE_URL)) ?? activeProvider?.baseUrl ?? toml.openaiBaseUrl;
+  meta.model = cleanValue(env.CODEX_MODEL) ?? toml.model;
+  meta.providerId = toml.modelProvider;
+  meta.providerName = activeProvider?.name;
+  return meta;
+}
+
+function claudeSlotForModel(model: string | undefined): 'sonnet' | 'opus' | 'haiku' | 'fable' | undefined {
+  if (!model) return undefined;
+  const lower = model.toLowerCase();
+  if (lower === 'sonnet' || lower.startsWith('claude-sonnet')) return 'sonnet';
+  if (lower === 'opus' || lower === 'best' || lower === 'opusplan' || lower.startsWith('claude-opus')) return 'opus';
+  if (lower === 'haiku' || lower.startsWith('claude-haiku')) return 'haiku';
+  if (lower === 'fable' || lower.startsWith('claude-fable')) return 'fable';
+  return undefined;
+}
+
+function appTypeMatchesHost(appType: unknown, host: HostId): boolean {
+  const s = cleanValue(appType)?.toLowerCase();
+  if (!s) return false;
+  if (host === 'claude') return s === 'claude' || s === 'claude_code' || s === 'claude-code';
+  return s === 'codex' || s === 'codex_cli' || s === 'codex-cli';
+}
+
+/**
+ * Tier 2: Direct node:http loopback probe to GET http://127.0.0.1:<port>/status.
+ * Bypasses Windows WinINET/HTTP_PROXY entirely and enforces a strict 150-200ms hard timeout.
+ */
+export function probeCcSwitchStatus(
+  host: HostId,
+  port: number,
+  timeoutMs = DEFAULT_STATUS_TIMEOUT_MS,
+): Promise<StatusProbeResult> {
+  return new Promise((resolvePromise) => {
+    let settled = false;
+    const finish = (res: StatusProbeResult): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolvePromise(res);
+    };
+
+    const req = http.request(
+      {
+        hostname: '127.0.0.1',
+        port,
+        path: '/status',
+        method: 'GET',
+        headers: { accept: 'application/json' },
+      },
+      (res) => {
+        if (res.statusCode !== 200) {
+          res.resume();
+          finish({ status: 'unreachable', detail: `HTTP ${res.statusCode ?? 'unknown'}` });
+          return;
+        }
+        let body = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk: string) => {
+          body += chunk;
+          if (body.length > 65536) {
+            req.destroy();
+            finish({ status: 'miss', detail: 'status response too large' });
+          }
+        });
+        res.on('end', () => {
+          try {
+            const parsed = JSON.parse(body) as Record<string, unknown>;
+            const targets = Array.isArray(parsed.active_targets) ? parsed.active_targets : [];
+            const matched = targets.find(
+              (item): item is Record<string, unknown> =>
+                !!item && typeof item === 'object' && appTypeMatchesHost((item as Record<string, unknown>).app_type, host),
+            );
+            if (!matched) {
+              finish({
+                status: 'miss',
+                detail: 'no active target for host',
+              });
+              return;
+            }
+            const target: CcSwitchTarget = {
+              providerName: cleanValue(matched.provider_name),
+              providerId: cleanValue(matched.provider_id),
+              model: cleanValue(matched.model) ?? cleanValue(matched.upstream_model),
+              endpoint: cleanValue(matched.endpoint),
+              baseUrl: sanitizeUrl(matched.base_url),
+            };
+            finish({
+              status: 'hit',
+              target,
+              detail: [target.providerName ?? target.providerId, target.model].filter(Boolean).join(' / ') || 'active target',
+            });
+          } catch {
+            finish({ status: 'miss', detail: 'invalid JSON from /status' });
+          }
+        });
+      },
+    );
+
+    const timer = setTimeout(() => {
+      req.destroy();
+      finish({ status: 'timeout', detail: `exceeded ${timeoutMs}ms` });
+    }, timeoutMs);
+    timer.unref?.();
+
+    req.on('error', (err: NodeJS.ErrnoException) => {
+      finish({ status: 'unreachable', detail: err.code ?? 'error' });
+    });
+    req.end();
+  });
+}
+
+/**
+ * Tier 4: Read-only fallback to ~/.cc-switch/live-state.json (strictly zero-secret).
+ * Never reads cc-switch.db, *_auth.json, codex-login-stash.json, or settings.json.
+ */
+function readCcSwitchLiveState(host: HostId, homeDir: string): LiveStateHostEntry | undefined {
+  const data = safeReadJson(join(homeDir, '.cc-switch', 'live-state.json'));
+  if (!data) return undefined;
+
+  const apps =
+    data.apps && typeof data.apps === 'object' && !Array.isArray(data.apps)
+      ? (data.apps as Record<string, unknown>)
+      : data;
+
+  const rawHost = apps[host] ?? (host === 'claude' ? apps.claude_code : apps.codex_cli);
+  if (!rawHost || typeof rawHost !== 'object' || Array.isArray(rawHost)) return undefined;
+  const h = rawHost as Record<string, unknown>;
+
+  const stackKeys: Record<string, string> = {};
+  const stackObj =
+    h.stack && typeof h.stack === 'object' && !Array.isArray(h.stack)
+      ? (h.stack as Record<string, unknown>)
+      : data.stack && typeof data.stack === 'object' && !Array.isArray(data.stack)
+        ? (data.stack as Record<string, unknown>)
+        : undefined;
+  if (stackObj && stackObj.keys && typeof stackObj.keys === 'object' && !Array.isArray(stackObj.keys)) {
+    for (const [k, v] of Object.entries(stackObj.keys as Record<string, unknown>)) {
+      const cleaned = cleanValue(v);
+      if (cleaned) stackKeys[k] = cleaned;
+    }
+  }
+
+  const modeRaw = cleanValue(h.mode);
+  const mode = modeRaw === 'direct' || modeRaw === 'proxy' ? modeRaw : undefined;
+
+  return {
+    mode,
+    attached: typeof h.attached === 'boolean' ? h.attached : undefined,
+    proxyRoute: cleanValue(h.proxy_route),
+    providerId: cleanValue(h.provider_id),
+    providerName: cleanValue(h.provider_name),
+    model: cleanValue(h.model),
+    baseUrl: sanitizeUrl(h.base_url),
+    stackKeys,
+  };
+}
+
+function resolveStatusPort(opts: DetectOptions, env: NodeJS.ProcessEnv, metaBaseUrl?: string): number | null {
+  if (opts.ccSwitchPort !== undefined) {
+    return opts.ccSwitchPort > 0 && opts.ccSwitchPort <= 65535 ? opts.ccSwitchPort : null;
+  }
+  const envPort = cleanValue(env.NBCL_CC_SWITCH_PORT);
+  if (envPort !== undefined) {
+    if (envPort === '0' || envPort.toLowerCase() === 'off') return null;
+    const parsed = Number.parseInt(envPort, 10);
+    return Number.isInteger(parsed) && parsed > 0 && parsed <= 65535 ? parsed : null;
+  }
+  const loopbackPort = extractLoopbackPort(metaBaseUrl);
+  return loopbackPort ?? DEFAULT_CC_SWITCH_PORT;
+}
+
+/**
+ * Zero-secret 4-tier read-only runtime model & endpoint detector.
+ * Tier 1: Hook stdin.model (decoding CC Switch aggregation prefixes ccs-claude-<key>--<model> / ccs-<key>/<model>)
+ * Tier 2: Direct node:http GET http://127.0.0.1:<port>/status (150-200ms hard timeout, bypassing system proxy)
+ * Tier 3: Whitelisted non-secret host config metadata (treating "" tombstones as unset)
+ * Tier 4: Read-only ~/.cc-switch/live-state.json fallback
+ */
+export async function detectRuntimeModel(opts: DetectOptions): Promise<DetectionResult> {
+  const env = opts.env ?? process.env;
+  const homeDir = opts.homeDir ?? cleanValue(env.HOME) ?? cleanValue(env.USERPROFILE) ?? homedir();
+  const tiers: TierTrace[] = [];
+
+  // Tier 1: Hook stdin.model
+  const decoded = decodeModelId(opts.stdinModel);
+  if (decoded.canonical) {
+    tiers.push({
+      tier: 1,
+      name: 'stdin-model',
+      status: 'hit',
+      detail: decoded.viaAggregation
+        ? `aggregation ${decoded.providerKey} -> ${decoded.canonical}`
+        : decoded.canonical,
+    });
+  } else {
+    tiers.push({ tier: 1, name: 'stdin-model', status: 'miss' });
+  }
+
+  // Read cheap local Tier 3 metadata early to discover loopback port & baseUrl
+  const meta = readHostMetadata(opts.host, env, homeDir);
+
+  // Tier 2: Direct loopback /status probe
+  // Skip when port is disabled OR host explicitly configures a non-loopback remote baseUrl (direct mode)
+  const statusPort = resolveStatusPort(opts, env, meta.baseUrl);
+  const explicitNonLoopbackBase = !!meta.baseUrl && !isLoopbackUrl(meta.baseUrl);
+  const skipStatus = statusPort === null || explicitNonLoopbackBase;
+  let statusProbe: StatusProbeResult | undefined;
+  if (skipStatus) {
+    tiers.push({
+      tier: 2,
+      name: 'cc-switch-status',
+      status: 'skipped',
+      detail: statusPort === null ? 'port disabled' : 'explicit non-loopback endpoint',
+    });
+  } else {
+    statusProbe = await probeCcSwitchStatus(
+      opts.host,
+      statusPort,
+      opts.statusTimeoutMs ?? DEFAULT_STATUS_TIMEOUT_MS,
+    );
+    tiers.push({
+      tier: 2,
+      name: 'cc-switch-status',
+      status: statusProbe.status,
+      detail: statusProbe.detail,
+    });
+  }
+
+  // Record Tier 3 trace
+  const slotFromStdin = opts.host === 'claude' ? claudeSlotForModel(decoded.canonical) : undefined;
+  const matchedDesc =
+    slotFromStdin
+      ? meta.slotDescriptions[slotFromStdin]
+      : meta.slotDescriptions.sonnet ??
+        meta.slotDescriptions.opus ??
+        meta.slotDescriptions.haiku ??
+        meta.slotDescriptions.fable;
+  const matchedSlotModel =
+    slotFromStdin
+      ? meta.slotModels[slotFromStdin]
+      : meta.slotModels.sonnet ??
+        meta.slotModels.opus ??
+        meta.slotModels.haiku ??
+        meta.slotModels.fable;
+
+  const metaHit = !!(
+    meta.baseUrl ||
+    meta.model ||
+    matchedDesc ||
+    matchedSlotModel ||
+    meta.providerName ||
+    meta.providerId
+  );
+  tiers.push({
+    tier: 3,
+    name: 'host-metadata',
+    status: metaHit ? 'hit' : 'miss',
+    detail: matchedDesc
+      ? `${matchedDesc.providerName} / ${matchedDesc.model}`
+      : [meta.baseUrl, meta.model ?? matchedSlotModel].filter(Boolean).join(' ') || undefined,
+  });
+
+  // Tier 4: Read-only ~/.cc-switch/live-state.json
+  const liveState = readCcSwitchLiveState(opts.host, homeDir);
+  const liveHit = !!(
+    liveState &&
+    (liveState.model ||
+      liveState.proxyRoute ||
+      liveState.providerId ||
+      liveState.providerName ||
+      liveState.baseUrl ||
+      (liveState.attached && liveState.mode === 'proxy') ||
+      (decoded.providerKey && liveState.stackKeys[decoded.providerKey]))
+  );
+  tiers.push({
+    tier: 4,
+    name: 'cc-switch-live-state',
+    status: liveHit ? 'hit' : 'miss',
+    detail: liveState
+      ? [liveState.mode, liveState.proxyRoute ?? liveState.providerId, liveState.model].filter(Boolean).join(' / ') ||
+        undefined
+      : undefined,
+  });
+
+  // Merge signals by priority: Tier 1 > Tier 2 > Tier 3 > Tier 4
+  const baseUrl = statusProbe?.target?.baseUrl ?? meta.baseUrl ?? liveState?.baseUrl;
+  const providerKey = decoded.providerKey;
+  const stackProviderId = providerKey ? liveState?.stackKeys[providerKey] : undefined;
+  const providerName =
+    statusProbe?.target?.providerName ??
+    matchedDesc?.providerName ??
+    meta.providerName ??
+    liveState?.providerName;
+  const providerId =
+    statusProbe?.target?.providerId ??
+    stackProviderId ??
+    liveState?.proxyRoute ??
+    liveState?.providerId ??
+    meta.providerId;
+
+  let chosenModel: string | undefined;
+  let winningTier: 1 | 2 | 3 | 4 | null = null;
+  let source = 'none';
+
+  const tier1Native = !!decoded.canonical && isNativeModelId(opts.host, decoded.canonical);
+  const tier1DirectExternal = !!decoded.canonical && !tier1Native;
+
+  if (decoded.viaAggregation && decoded.canonical) {
+    chosenModel = decoded.canonical;
+    winningTier = 1;
+    source = 'stdin.model (cc-switch aggregation)';
+  } else if (tier1DirectExternal) {
+    chosenModel = decoded.canonical;
+    winningTier = 1;
+    source = 'stdin.model';
+  } else {
+    // Either Tier 1 was missing, or Tier 1 is a native alias (could be masked behind CC Switch routing)
+    const statusDecoded = decodeModelId(statusProbe?.target?.model);
+    if (statusDecoded.canonical) {
+      chosenModel = statusDecoded.canonical;
+      winningTier = 2;
+      source = 'cc-switch /status';
+    } else if (matchedDesc?.model) {
+      chosenModel = decodeModelId(matchedDesc.model).canonical ?? matchedDesc.model;
+      winningTier = 3;
+      source = 'host-metadata (model description)';
+    } else if (matchedSlotModel) {
+      const slotDecoded = decodeModelId(matchedSlotModel);
+      if (slotDecoded.canonical && (!tier1Native || !isNativeModelId(opts.host, slotDecoded.canonical))) {
+        chosenModel = slotDecoded.canonical;
+        winningTier = 3;
+        source = 'host-metadata (slot model)';
+      }
+    } else if (meta.model) {
+      const metaDecoded = decodeModelId(meta.model);
+      if (metaDecoded.canonical && (!tier1Native || !isNativeModelId(opts.host, metaDecoded.canonical))) {
+        chosenModel = metaDecoded.canonical;
+        winningTier = 3;
+        source = 'host-metadata';
+      }
+    }
+    if (!chosenModel && liveState?.model) {
+      chosenModel = decodeModelId(liveState.model).canonical ?? liveState.model;
+      winningTier = 4;
+      source = 'cc-switch live-state.json';
+    }
+    if (!chosenModel && decoded.canonical) {
+      chosenModel = decoded.canonical;
+      winningTier = 1;
+      source = 'stdin.model';
+    }
+  }
+
+  // If no model was found yet, still record which tier provided endpoint/provider evidence
+  if (winningTier === null) {
+    if (statusProbe?.status === 'hit') {
+      winningTier = 2;
+      source = 'cc-switch /status';
+    } else if (metaHit) {
+      winningTier = 3;
+      source = 'host-metadata';
+    } else if (liveHit) {
+      winningTier = 4;
+      source = 'cc-switch live-state.json';
+    }
+  }
+
+  const officialProvider =
+    isOfficialProviderName(opts.host, providerName) || isOfficialProviderName(opts.host, providerId);
+  const hasExternalRemoteBase =
+    !!baseUrl && !isLoopbackUrl(baseUrl) && !isOfficialUrl(opts.host, baseUrl);
+  const hasLoopbackBase = isLoopbackUrl(baseUrl);
+  const proxyViaStatus = statusProbe?.status === 'hit' && !officialProvider;
+  const proxyViaLiveState =
+    !!liveState &&
+    ((liveState.mode === 'proxy' && liveState.attached !== false) || !!liveState.proxyRoute) &&
+    !officialProvider;
+
+  const confirmedExternal =
+    (decoded.viaAggregation && !officialProvider) ||
+    hasExternalRemoteBase ||
+    (hasLoopbackBase && !officialProvider) ||
+    proxyViaStatus ||
+    proxyViaLiveState ||
+    (!!providerName && !officialProvider) ||
+    (!!chosenModel && !isNativeModelId(opts.host, chosenModel));
+
+  // Branch 1: No signal at all -> silent Auto-Bypass + log
+  if (!chosenModel && !confirmedExternal && !baseUrl && !providerName && !providerId) {
+    return {
+      decision: 'no-signal-bypass',
+      reason: 'no-detection-signal',
+      tier: null,
+      source: 'none',
+      viaAggregation: false,
+      suggestProbe: false,
+      tiers,
+    };
+  }
+
+  // Branch 2: Official native direct connection -> Auto-Bypass (unless forceOnNative)
+  const chosenIsNative = !!chosenModel && isNativeModelId(opts.host, chosenModel);
+  const officialDirect =
+    !confirmedExternal &&
+    (chosenIsNative || (!chosenModel && !!baseUrl && isOfficialUrl(opts.host, baseUrl)));
+
+  if (officialDirect) {
+    if (opts.forceOnNative) {
+      return {
+        decision: 'apply',
+        reason: 'force-on-native',
+        tier: winningTier,
+        source,
+        rawModel: decoded.raw ?? chosenModel,
+        canonicalModel: chosenModel ?? 'generic-external',
+        baseUrl,
+        providerName,
+        providerId,
+        providerKey,
+        viaAggregation: decoded.viaAggregation,
+        suggestProbe: false,
+        tiers,
+      };
+    }
+    return {
+      decision: 'auto-bypass',
+      reason: 'native-official-direct',
+      tier: winningTier,
+      source,
+      rawModel: decoded.raw ?? chosenModel,
+      canonicalModel: chosenModel,
+      baseUrl,
+      providerName,
+      providerId,
+      providerKey,
+      viaAggregation: decoded.viaAggregation,
+      suggestProbe: false,
+      tiers,
+    };
+  }
+
+  // Branch 3 & 4: External model or endpoint -> resolve endpoint & known vs generic-external
+  const statusEndpoint = statusProbe?.target?.endpoint;
+  const knownEndpointSet = opts.knownEndpoints
+    ? new Set(opts.knownEndpoints.map((e) => e.endpoint))
+    : undefined;
+  const validatedStatusEndpoint =
+    statusEndpoint && (!knownEndpointSet || knownEndpointSet.has(statusEndpoint))
+      ? statusEndpoint
+      : undefined;
+
+  const inferredEndpoint =
+    validatedStatusEndpoint ??
+    inferEndpointName({
+      host: opts.host,
+      baseUrl,
+      providerName,
+      providerId,
+      providerKey,
+      knownEndpoints: opts.knownEndpoints,
+    });
+
+  const modelCatalogHit =
+    !!chosenModel &&
+    !chosenIsNative &&
+    (!opts.knownModelIds || opts.knownModelIds.has(chosenModel));
+
+  if (!modelCatalogHit) {
+    return {
+      decision: 'degraded-generic',
+      reason: !chosenModel || chosenIsNative ? 'opaque-external-route' : 'uncataloged-external-model',
+      tier: winningTier,
+      source,
+      rawModel: decoded.raw ?? chosenModel,
+      canonicalModel: 'generic-external',
+      endpoint: inferredEndpoint ?? 'generic-relay',
+      baseUrl,
+      providerName,
+      providerId,
+      providerKey,
+      viaAggregation: decoded.viaAggregation,
+      suggestProbe: true,
+      tiers,
+    };
+  }
+
+  return {
+    decision: 'apply',
+    reason: 'recognized-external-model',
+    tier: winningTier,
+    source,
+    rawModel: decoded.raw ?? chosenModel,
+    canonicalModel: chosenModel,
+    endpoint: inferredEndpoint,
+    baseUrl,
+    providerName,
+    providerId,
+    providerKey,
+    viaAggregation: decoded.viaAggregation,
+    suggestProbe: false,
+    tiers,
+  };
+}
+
+/** Collect all cataloged model IDs and aliases (excluding fallback generic-external). */
+export function collectKnownModelIds(set: ProfileSet): Set<string> {
+  const known = new Set<string>();
+  for (const m of set.models.values()) {
+    if (m.id === 'generic-external') continue;
+    known.add(m.id);
+    for (const a of m.aliases) known.add(a);
+  }
+  for (const ep of set.endpoints.values()) {
+    if (ep.model_id !== '*') known.add(ep.model_id);
+    for (const [k, ov] of Object.entries(ep.model_overrides)) {
+      known.add(k);
+      for (const a of ov.aliases) known.add(a);
+    }
+  }
+  return known;
+}
+
+/** Extract KnownEndpointHint list from a ProfileSet for runtime endpoint matching. */
+export function extractEndpointHints(set: ProfileSet): KnownEndpointHint[] {
+  return [...set.endpoints.values()].map((e) => ({
+    endpoint: e.endpoint,
+    provider: e.provider,
+    base_url: e.base_url,
+  }));
+}

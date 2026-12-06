@@ -30,7 +30,7 @@ export interface Io {
 const PLANNED = new Set(['install', 'uninstall', 'doctor', 'probe', 'run', 'gateway', 'eval']);
 
 /** Runs the CLI. Every byte written passes through the zero-secret redaction pipeline. */
-export function run(argv: string[], env: NodeJS.ProcessEnv, cwd: string, io: Io): number {
+export async function run(argv: string[], env: NodeJS.ProcessEnv, cwd: string, io: Io): Promise<number> {
   const out = (t: string): void => io.write('stdout', redact(t, env));
   const err = (t: string): void => io.write('stderr', redact(t, env));
   try {
@@ -40,7 +40,8 @@ export function run(argv: string[], env: NodeJS.ProcessEnv, cwd: string, io: Io)
       return cmd ? EXIT_OK : EXIT_USAGE;
     }
     if (cmd === 'explain') {
-      out(runExplain(rest, { cwd, env, color: useColor({ isTTY: io.isTTY }, env) }).stdout);
+      const result = await runExplain(rest, { cwd, env, color: useColor({ isTTY: io.isTTY }, env) });
+      out(result.stdout);
       return EXIT_OK;
     }
     if (PLANNED.has(cmd)) {
