@@ -1,0 +1,16 @@
+{
+  "name": "@nbcl/gateway",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "files": ["dist"],
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@nbcl/adapters": "workspace:*",
+    "@nbcl/core": "workspace:*",
+    "fzstd": "^0.1.1"
+  }
+}

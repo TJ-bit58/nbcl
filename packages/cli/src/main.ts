@@ -2,6 +2,7 @@ import { EXIT_OK, EXIT_RUNTIME, EXIT_USAGE, NbclError, redact } from '@nbcl/core
 import { runDoctor } from './doctor.js';
 import { runExplain } from './explain.js';
 import { useColor } from './format.js';
+import { runGateway } from './gateway.js';
 import { runInstall } from './install.js';
 import { runProbe } from './probe.js';
 import { runUninstall } from './uninstall.js';
@@ -19,7 +20,7 @@ Core commands:
   run          Launch a host through a temporary gateway (planned)
 
 Advanced commands:
-  gateway      Manage the thin gateway (planned)
+  gateway      Start the local thin gateway (same-protocol passthrough & normalizer)
   eval         Run the B/C benchmark (planned)
 
 Exit codes: 0 success, 1 runtime/I-O error, 2 argument or schema error, 3 doctor/eval gate failed.
@@ -31,7 +32,7 @@ export interface Io {
   isTTY: boolean;
 }
 
-const PLANNED = new Set(['run', 'gateway', 'eval']);
+const PLANNED = new Set(['run', 'eval']);
 
 /** Runs the CLI. Every byte written passes through the zero-secret redaction pipeline. */
 export async function run(argv: string[], env: NodeJS.ProcessEnv, cwd: string, io: Io): Promise<number> {
@@ -68,6 +69,9 @@ export async function run(argv: string[], env: NodeJS.ProcessEnv, cwd: string, i
       const result = await runExplain(rest, { cwd, env, color });
       out(result.stdout);
       return EXIT_OK;
+    }
+    if (cmd === 'gateway') {
+      return await runGateway(rest, { cwd, env, color, writeStdout: out });
     }
     if (PLANNED.has(cmd)) {
       err(`nbcl ${cmd}: not implemented in this build yet.\n`);

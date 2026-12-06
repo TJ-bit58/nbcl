@@ -38,6 +38,9 @@ importers:
       '@nbcl/core':
         specifier: workspace:*
         version: link:../core
+      '@nbcl/gateway':
+        specifier: workspace:*
+        version: link:../gateway
       '@nbcl/hook-runner':
         specifier: workspace:*
         version: link:../hook-runner
@@ -50,6 +53,18 @@ importers:
       zod:
         specifier: ^3.23.8
         version: 3.25.76
+
+  packages/gateway:
+    dependencies:
+      '@nbcl/adapters':
+        specifier: workspace:*
+        version: link:../adapters
+      '@nbcl/core':
+        specifier: workspace:*
+        version: link:../core
+      fzstd:
+        specifier: ^0.1.1
+        version: 0.1.1
 
   packages/hook-runner:
     dependencies:
@@ -445,6 +460,9 @@ packages:
     resolution: {integrity: sha512-5xoDfX+fL7faATnagmWPpbFtwh/R77WmMMqqHGS65C3vvB0YHrgF+B1YmZ3441tMj5n63k0212XNoJwzlhffQw==}
     engines: {node: ^8.16.0 || ^10.6.0 || >=11.0.0}
     os: [darwin]
+
+  fzstd@0.1.1:
+    resolution: {integrity: sha512-dkuVSOKKwh3eas5VkJy1AW1vFpet8TA/fGmVA5krThl8YcOVE/8ZIoEA1+U1vEn5ckxxhLirSdY837azmbaNHA==}
 
   json-schema-traverse@1.0.0:
     resolution: {integrity: sha512-NM8/P9n3XjXhIZn1lLhkFaACTOURQXjWhV4BA/RnOv8xvgqtqpAX9IO4mRQxSx1Rlo4tqzeqb0sOlruaOy3dug==}
@@ -863,6 +881,8 @@ snapshots:
 
   fsevents@2.3.3:
     optional: true
+
+  fzstd@0.1.1: {}
 
   json-schema-traverse@1.0.0: {}
 

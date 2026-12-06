@@ -1,0 +1,167 @@
+import { ConfigError, type ProfileSet } from '@nbcl/core';
+import {
+  cleanValue,
+  collectKnownModelIds,
+  detectRuntimeModel,
+  extractEndpointHints,
+  inferEndpointName,
+  sanitizeUrl,
+  type HostId,
+} from '@nbcl/adapters';
+
+export interface ResolveGatewayUpstreamOptions {
+  host: HostId;
+  profiles: ProfileSet;
+  upstream?: string;
+  endpoint?: string;
+  env?: NodeJS.ProcessEnv;
+  homeDir?: string;
+}
+
+export interface ResolvedGatewayUpstream {
+  /** Operational target URL (preserves non-secret query params like ?api-version=...). */
+  upstreamUrl: string;
+  /** Sanitized URL safe for logs and CLI output (zero secrets). */
+  displayUpstreamUrl: string;
+  /** Endpoint preset or URL used for Capability Registry / Endpoint Overlay resolution. */
+  endpoint: string;
+  /** Optional detected model ID for capability resolution fallback. */
+  detectedModel?: string;
+  /** Human-readable provenance of how upstreamUrl was chosen. */
+  source: string;
+}
+
+const SENSITIVE_QUERY_KEY_RE = /(key|token|secret|auth|pass|sig)/i;
+
+function validateHttpUrl(raw: string, label: string): URL {
+  let u: URL;
+  try {
+    u = new URL(raw.trim());
+  } catch {
+    throw new ConfigError(`Invalid ${label} "${raw}". Expected an http:// or https:// URL.`);
+  }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+    throw new ConfigError(`Invalid ${label} "${raw}". Only http:// and https:// URLs are supported.`);
+  }
+  return u;
+}
+
+function buildOperationalUrl(raw: string, label: string): { operational: string; display: string } {
+  const u = validateHttpUrl(raw, label);
+  const display = sanitizeUrl(u.toString()) ?? `${u.protocol}//${u.host}${u.pathname.replace(/\/+$/, '')}`;
+  // Preserve non-secret operational query parameters (e.g. ?api-version=...) while stripping userinfo/fragments
+  const pathname = u.pathname.replace(/\/+$/, '');
+  const operational = `${u.protocol}//${u.host}${pathname}${u.search}`;
+  return { operational, display };
+}
+
+function rawHostEnvUrl(host: HostId, env: NodeJS.ProcessEnv): string | undefined {
+  const raw = host === 'claude' ? cleanValue(env.ANTHROPIC_BASE_URL) : cleanValue(env.OPENAI_BASE_URL);
+  if (!raw) return undefined;
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return undefined;
+    // Only preserve query params if they exist and are non-sensitive (or keep full operational URL if caller relies on it)
+    const hasNonSensitiveQuery = [...u.searchParams.keys()].some((k) => !SENSITIVE_QUERY_KEY_RE.test(k));
+    if (!hasNonSensitiveQuery && u.search) {
+      return sanitizeUrl(raw);
+    }
+    const pathname = u.pathname.replace(/\/+$/, '');
+    return `${u.protocol}//${u.host}${pathname}${u.search}`;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Resolves the upstream target for Thin Gateway (`nbcl gateway start` and future `nbcl run`):
+ * 1. Explicit `--upstream <url>`
+ * 2. Live 4-tier detection (preferring CC Switch `:15721` hostBaseUrl to chain cleanly, else host direct baseUrl)
+ * 3. Preset `base_url` when `--endpoint <preset>` matches a known Endpoint Overlay
+ */
+export async function resolveGatewayUpstream(
+  opts: ResolveGatewayUpstreamOptions,
+): Promise<ResolvedGatewayUpstream> {
+  const env = opts.env ?? process.env;
+  const knownEndpoints = extractEndpointHints(opts.profiles);
+  const knownModelIds = collectKnownModelIds(opts.profiles);
+
+  if (opts.upstream) {
+    const { operational, display } = buildOperationalUrl(opts.upstream, '--upstream');
+    const ep =
+      opts.endpoint ??
+      inferEndpointName({ host: opts.host, baseUrl: display, knownEndpoints }) ??
+      'generic-relay';
+    return {
+      upstreamUrl: operational,
+      displayUpstreamUrl: display,
+      endpoint: ep,
+      source: 'cli:--upstream',
+    };
+  }
+
+  const detected = await detectRuntimeModel({
+    host: opts.host,
+    env,
+    homeDir: opts.homeDir,
+    knownModelIds,
+    knownEndpoints,
+  });
+
+  const targetCandidate = detected.hostBaseUrl ?? detected.baseUrl;
+  if (targetCandidate) {
+    const envRaw = !detected.hostBaseUrl ? rawHostEnvUrl(opts.host, env) : undefined;
+    const operational = envRaw ?? targetCandidate;
+    const display = sanitizeUrl(targetCandidate) ?? targetCandidate;
+    const ep =
+      opts.endpoint ??
+      detected.endpoint ??
+      inferEndpointName({
+        host: opts.host,
+        baseUrl: detected.baseUrl ?? display,
+        providerName: detected.providerName,
+        providerId: detected.providerId,
+        providerKey: detected.providerKey,
+        knownEndpoints,
+      }) ??
+      'generic-relay';
+    return {
+      upstreamUrl: operational,
+      displayUpstreamUrl: display,
+      endpoint: ep,
+      detectedModel: detected.canonicalModel ?? detected.rawModel,
+      source: detected.hostBaseUrl
+        ? `detected:${detected.source} (chaining via local router)`
+        : `detected:${detected.source}`,
+    };
+  }
+
+  if (opts.endpoint) {
+    if (/^https?:\/\//i.test(opts.endpoint.trim())) {
+      const { operational, display } = buildOperationalUrl(opts.endpoint, '--endpoint');
+      const inferred = inferEndpointName({ host: opts.host, baseUrl: display, knownEndpoints }) ?? 'generic-relay';
+      return {
+        upstreamUrl: operational,
+        displayUpstreamUrl: display,
+        endpoint: inferred,
+        source: 'cli:--endpoint',
+      };
+    }
+    const preset = [...opts.profiles.endpoints.values()].find((e) => e.endpoint === opts.endpoint);
+    if (preset?.base_url) {
+      const { operational, display } = buildOperationalUrl(preset.base_url, 'endpoint base_url');
+      return {
+        upstreamUrl: operational,
+        displayUpstreamUrl: display,
+        endpoint: preset.endpoint,
+        source: `endpoint-preset:${preset.endpoint}`,
+      };
+    }
+  }
+
+  throw new ConfigError(
+    `Could not determine an upstream URL for host "${opts.host}". ` +
+      `Set ${opts.host === 'claude' ? 'ANTHROPIC_BASE_URL' : 'OPENAI_BASE_URL'}, configure endpoint in .nbcl/config.yaml, ` +
+      `or start CC Switch on :15721.`,
+  );
+}
