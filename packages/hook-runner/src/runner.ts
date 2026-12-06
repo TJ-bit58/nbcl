@@ -3,10 +3,11 @@ import {
   collectKnownModelIds,
   detectRuntimeModel,
   extractEndpointHints,
+  resolveDetectedModelInput,
   type DetectionResult,
   type HostId,
 } from '@nbcl/adapters';
-import { composeRules, resolveProfiles } from '@nbcl/core/runtime';
+import { composeRules, hasLocalProbeCapabilities, resolveProfiles } from '@nbcl/core/runtime';
 import {
   handlePostToolUse,
   handlePostToolUseFailure,
@@ -178,10 +179,12 @@ export async function runHook(opts: HookRunOptions): Promise<Record<string, unkn
 
   const resolved = resolveProfiles(profiles, {
     host: opts.host,
-    model: detection.canonicalModel ?? 'generic-external',
+    model: resolveDetectedModelInput(detection) ?? 'generic-external',
     endpoint: detection.endpoint,
+    baseUrl: detection.baseUrl,
     task: profiles.config.task,
   });
+  const hasLocalProbe = hasLocalProbeCapabilities(resolved);
 
   const composed = composeRules(profiles.rules.values(), resolved, {
     strictBudget: profiles.config.strict_budget ?? false,
@@ -258,7 +261,7 @@ export async function runHook(opts: HookRunOptions): Promise<Record<string, unkn
       return {};
     }
 
-    const showProbeHint = detection.suggestProbe && !(existing?.probeHintShown === true);
+    const showProbeHint = detection.suggestProbe && !hasLocalProbe && !(existing?.probeHintShown === true);
     const context = buildContextText(
       opts.host,
       ctx.modelId,

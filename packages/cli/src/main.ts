@@ -3,6 +3,7 @@ import { runDoctor } from './doctor.js';
 import { runExplain } from './explain.js';
 import { useColor } from './format.js';
 import { runInstall } from './install.js';
+import { runProbe } from './probe.js';
 import { runUninstall } from './uninstall.js';
 
 export const HELP = `nbcl - Native Behavior Compatibility Layer
@@ -12,12 +13,12 @@ Usage: nbcl <command> [options]
 Core commands:
   install      Install NBCL fixed shim and orthogonal hooks into detected hosts
   uninstall    Remove NBCL hooks (with optional --restore-backup / --purge)
+  probe        Run 4 on-demand micro-probes (<500 tokens) and save capability evidence
   doctor       Diagnose Node/hosts, shim, hooks, CC Switch :15721 and schemas
   explain      Show resolved profiles, rules, manifest and token budget
+  run          Launch a host through a temporary gateway (planned)
 
 Advanced commands:
-  probe        Measure endpoint capabilities (planned)
-  run          Launch a host through a temporary gateway (planned)
   gateway      Manage the thin gateway (planned)
   eval         Run the B/C benchmark (planned)
 
@@ -30,7 +31,7 @@ export interface Io {
   isTTY: boolean;
 }
 
-const PLANNED = new Set(['probe', 'run', 'gateway', 'eval']);
+const PLANNED = new Set(['run', 'gateway', 'eval']);
 
 /** Runs the CLI. Every byte written passes through the zero-secret redaction pipeline. */
 export async function run(argv: string[], env: NodeJS.ProcessEnv, cwd: string, io: Io): Promise<number> {
@@ -50,6 +51,11 @@ export async function run(argv: string[], env: NodeJS.ProcessEnv, cwd: string, i
     }
     if (cmd === 'uninstall') {
       const result = await runUninstall(rest, { env, color });
+      out(result.stdout);
+      return EXIT_OK;
+    }
+    if (cmd === 'probe') {
+      const result = await runProbe(rest, { cwd, env, color });
       out(result.stdout);
       return EXIT_OK;
     }

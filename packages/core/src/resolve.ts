@@ -1,11 +1,19 @@
 import { ConfigError } from './errors.js';
 import type { ProfileSet } from './loader.js';
-import type { CapabilityStatus, EndpointOverlay, HostProfile, ModelProfile, TaskProfile } from './schemas.js';
+import type {
+  CapabilityStatus,
+  EndpointOverlay,
+  HostProfile,
+  LocalCapabilityEntry,
+  ModelProfile,
+  TaskProfile,
+} from './schemas.js';
 
 export interface ResolveRequest {
   host?: string;
   model?: string;
   endpoint?: string;
+  baseUrl?: string;
   task?: string;
 }
 
@@ -100,6 +108,105 @@ function matchEndpointOverlay(onEndpoint: EndpointOverlay[], requestedModel: str
   return undefined;
 }
 
+function cleanHttpUrl(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (!/^https?:\/\//i.test(trimmed)) return undefined;
+  try {
+    const u = new URL(trimmed);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return undefined;
+    const pathname = u.pathname.replace(/\/+$/, '');
+    return `${u.protocol}//${u.host}${pathname}`;
+  } catch {
+    return undefined;
+  }
+}
+
+function urlHostname(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  try {
+    return new URL(raw).hostname.toLowerCase();
+  } catch {
+    return undefined;
+  }
+}
+
+function lookupModelProfile(set: ProfileSet, id: string | undefined): ModelProfile | undefined {
+  if (!id || id === WILDCARD) return undefined;
+  const direct = set.models.get(id);
+  if (direct) return direct;
+  const lower = id.toLowerCase();
+  for (const m of set.models.values()) {
+    if (m.id.toLowerCase() === lower || m.aliases.some((a) => a.toLowerCase() === lower)) {
+      return m;
+    }
+  }
+  return undefined;
+}
+
+function findMeasuredEntry(
+  entries: readonly LocalCapabilityEntry[],
+  opts: { provider?: string; endpoint?: string; modelIds: readonly string[]; baseUrl?: string },
+): LocalCapabilityEntry | undefined {
+  const modelSet = new Set(opts.modelIds.filter((m) => m && m !== WILDCARD));
+  if (modelSet.size === 0) return undefined;
+  const byModel = entries.filter((e) => modelSet.has(e.model_id));
+  if (byModel.length === 0) return undefined;
+
+  const pickLatest = (list: LocalCapabilityEntry[]): LocalCapabilityEntry | undefined => {
+    if (list.length === 0) return undefined;
+    return [...list].sort((a, b) => (a.probed_at ?? '').localeCompare(b.probed_at ?? '')).at(-1);
+  };
+
+  if (opts.baseUrl) {
+    const normUrl = cleanHttpUrl(opts.baseUrl) ?? opts.baseUrl;
+    const byUrlAndEp = byModel.filter(
+      (e) =>
+        (cleanHttpUrl(e.base_url) ?? e.base_url) === normUrl &&
+        (!opts.endpoint || e.endpoint === opts.endpoint),
+    );
+    const hit = pickLatest(byUrlAndEp);
+    if (hit) return hit;
+    const byUrl = byModel.filter((e) => (cleanHttpUrl(e.base_url) ?? e.base_url) === normUrl);
+    const urlHit = pickLatest(byUrl);
+    if (urlHit) return urlHit;
+
+    // Never let an unprobed generic-relay inherit another relay's measured capabilities.
+    if (opts.endpoint === 'generic-relay') {
+      return undefined;
+    }
+    // For known presets, only allow fallback to entries that do not belong to a different base_url.
+    const compatible = byModel.filter((e) => !e.base_url || (cleanHttpUrl(e.base_url) ?? e.base_url) === normUrl);
+    if (opts.provider && opts.endpoint) {
+      const byTriple = compatible.filter((e) => e.provider === opts.provider && e.endpoint === opts.endpoint);
+      const tripleHit = pickLatest(byTriple);
+      if (tripleHit) return tripleHit;
+    }
+    if (opts.endpoint) {
+      return pickLatest(compatible.filter((e) => e.endpoint === opts.endpoint));
+    }
+    return undefined;
+  }
+
+  if (opts.provider && opts.endpoint) {
+    const byTriple = byModel.filter((e) => e.provider === opts.provider && e.endpoint === opts.endpoint);
+    const hit = pickLatest(byTriple);
+    if (hit) return hit;
+  }
+
+  if (opts.endpoint) {
+    const byEp = byModel.filter((e) => e.endpoint === opts.endpoint);
+    const hit = pickLatest(byEp);
+    if (hit) return hit;
+  }
+
+  return undefined;
+}
+
+export function hasLocalProbeCapabilities(r: Resolved): boolean {
+  return Object.values(r.registry).some((entry) => entry.source === 'local-probe');
+}
+
 /** CLI args > merged config files > built-in defaults. */
 export function resolveProfiles(set: ProfileSet, cli: ResolveRequest): Resolved {
   const diagnostics: string[] = [];
@@ -115,7 +222,33 @@ export function resolveProfiles(set: ProfileSet, cli: ResolveRequest): Resolved 
     throw new ConfigError(`Unknown task "${taskId}". Available tasks: ${[...set.tasks.keys()].sort().join(', ')}`);
   }
 
-  const endpointName = cli.endpoint ?? set.config.endpoint;
+  const rawEndpoint = cli.endpoint ?? set.config.endpoint;
+  let effectiveBaseUrl = cleanHttpUrl(cli.baseUrl);
+  let endpointName = rawEndpoint;
+
+  if (rawEndpoint && /^https?:\/\//i.test(rawEndpoint.trim())) {
+    const parsedUrl = cleanHttpUrl(rawEndpoint);
+    if (!parsedUrl) {
+      throw new ConfigError(`Invalid endpoint URL "${rawEndpoint}".`);
+    }
+    effectiveBaseUrl ??= parsedUrl;
+    const localByUrl = set.local.entries.find((e) => e.base_url === parsedUrl);
+    if (localByUrl) {
+      endpointName = localByUrl.endpoint;
+    } else {
+      const targetHost = urlHostname(parsedUrl);
+      const staticByHost = [...set.endpoints.values()].find((o) => {
+        const oh = urlHostname(o.base_url);
+        return !!oh && !!targetHost && (targetHost === oh || targetHost.endsWith(`.${oh}`));
+      });
+      if (staticByHost) {
+        endpointName = staticByHost.endpoint;
+      } else if ([...set.endpoints.values()].some((o) => o.endpoint === 'generic-relay')) {
+        endpointName = 'generic-relay';
+      }
+    }
+  }
+
   const onEndpoint = endpointName ? [...set.endpoints.values()].filter((o) => o.endpoint === endpointName) : [];
   let requestedModel = cli.model ?? set.config.model;
   if (!requestedModel && endpointName) {
@@ -142,36 +275,64 @@ export function resolveProfiles(set: ProfileSet, cli: ResolveRequest): Resolved 
     if (!overlay) diagnostics.push(`No overlay for model "${requestedModel}" on endpoint "${endpointName}"; using model profile only.`);
   }
 
+  const measured =
+    overlay || endpointName || effectiveBaseUrl
+      ? findMeasuredEntry(set.local.entries, {
+          provider: overlay?.provider,
+          endpoint: overlay?.endpoint ?? endpointName,
+          modelIds: [requestedModel, overlay?.model_id ?? ''],
+          baseUrl: effectiveBaseUrl,
+        })
+      : undefined;
+
+  const measuredModel =
+    lookupModelProfile(set, measured?.canonical_model) ?? lookupModelProfile(set, measured?.observed_model);
+
   const canonicalId = overlay && overlay.canonical_model !== WILDCARD ? overlay.canonical_model : requestedModel;
-  let model = set.models.get(canonicalId) ?? [...set.models.values()].find((m) => m.aliases.includes(canonicalId));
+  let model = measuredModel ?? lookupModelProfile(set, canonicalId);
   if (!model) {
     const fallback = set.models.get(DEFAULT_MODEL);
     if (!fallback) throw new ConfigError(`Unknown model "${canonicalId}" and no "${DEFAULT_MODEL}" profile available.`);
     diagnostics.push(`Unknown model "${canonicalId}"; falling back to "${DEFAULT_MODEL}".`);
     model = fallback;
+  } else if (measured && measuredModel) {
+    if (measured.observed_model && measured.observed_model !== requestedModel) {
+      diagnostics.push(
+        `Alias mapping (local-probe): ${measured.endpoint}/${requestedModel} -> ${measured.observed_model} (profile: ${model.id})`,
+      );
+    } else if (model.id !== requestedModel) {
+      diagnostics.push(`Alias mapping (local-probe): ${measured.endpoint}/${requestedModel} -> ${model.id}`);
+    }
   } else if (overlay && overlay.model_id !== model.id) {
     diagnostics.push(`Alias mapping: ${overlay.endpoint}/${overlay.model_id} -> ${model.id}`);
   } else if (!overlay && requestedModel !== model.id) {
     diagnostics.push(`Alias mapping: ${requestedModel} -> ${model.id}`);
   }
 
-  if (overlay && overlay.canonical_model === WILDCARD) {
-    overlay = { ...overlay, canonical_model: model.id };
+  if (overlay) {
+    const mergedQuirks = measured?.quirks ? { ...overlay.quirks, ...measured.quirks } : overlay.quirks;
+    const resolvedCanonical =
+      measuredModel ? model.id : overlay.canonical_model === WILDCARD ? model.id : overlay.canonical_model;
+    overlay = {
+      ...overlay,
+      canonical_model: resolvedCanonical,
+      quirks: mergedQuirks,
+      ...(measured?.base_url && !overlay.base_url ? { base_url: measured.base_url } : {}),
+    };
   }
 
   const registry: Record<string, RegistryEntry> = {};
   for (const [k, v] of Object.entries(model.capabilities)) registry[k] = { status: v, source: 'model-profile' };
   if (overlay) {
     for (const [k, v] of Object.entries(overlay.capabilities)) registry[k] = { status: v, source: 'endpoint-overlay' };
-    const measured = set.local.entries.find(
-      (e) =>
-        e.provider === overlay!.provider &&
-        e.endpoint === overlay!.endpoint &&
-        (e.model_id === overlay!.model_id || e.model_id === requestedModel),
-    );
-    if (measured) {
-      for (const [k, v] of Object.entries(measured.capabilities)) registry[k] = { status: v.status, source: 'local-probe' };
+  }
+  if (measured) {
+    for (const [k, v] of Object.entries(measured.capabilities)) {
+      registry[k] = { status: v.status, source: 'local-probe' };
     }
+    diagnostics.push(
+      `Local probe overlay applied: ${measured.provider}/${measured.endpoint}/${measured.model_id}${measured.probed_at ? ` (probed_at=${measured.probed_at})` : ''}`,
+    );
   }
   return { host, model, overlay, task, requestedModel, registry, diagnostics };
 }

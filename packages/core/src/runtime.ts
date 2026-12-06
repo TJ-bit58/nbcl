@@ -11,6 +11,7 @@ export type {
   EndpointOverlay,
   HostProfile,
   LocalCapabilities,
+  LocalCapabilityEntry,
   ModelProfile,
   ProfileEvidence,
   ProfileTier,

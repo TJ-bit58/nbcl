@@ -192,30 +192,62 @@ export const ConfigFile = z
 export type ConfigFile = z.infer<typeof ConfigFile>;
 
 /** `~/.nbcl/capabilities.local.yaml`: locally measured capability evidence (written by `nbcl probe`). */
-export const LocalCapabilities = z
+export const LocalCapabilityEntry = z
   .object({
-    entries: z
-      .array(
+    provider: z.string().min(1).describe('Upstream provider identifier.'),
+    endpoint: z.string().min(1).describe('Endpoint preset identifier.'),
+    model_id: z.string().min(1).describe('Endpoint model ID measured by nbcl probe.'),
+    base_url: z
+      .string()
+      .min(1)
+      .optional()
+      .describe('Sanitized endpoint base URL (without userinfo or sensitive query parameters).'),
+    observed_model: z
+      .string()
+      .min(1)
+      .optional()
+      .describe('Actual model identifier returned in the upstream response (detects alias redirection).'),
+    canonical_model: z
+      .string()
+      .min(1)
+      .optional()
+      .describe('Canonical Model Profile id resolved from observed_model.'),
+    protocol: z
+      .string()
+      .min(1)
+      .optional()
+      .describe('Wire protocol used during probe (e.g. anthropic-messages, openai-responses).'),
+    probed_at: z.string().optional().describe('ISO-8601 timestamp of the most recent probe run.'),
+    token_usage: z
+      .number()
+      .int()
+      .nonnegative()
+      .optional()
+      .describe('Total tokens consumed or estimated across the 4 micro-probes.'),
+    quirks: z
+      .record(z.string().min(1), z.boolean())
+      .optional()
+      .describe('Measured protocol quirk flags (e.g. reasoning_replay_required).'),
+    capabilities: z
+      .record(
+        z.string().min(1),
         z
           .object({
-            provider: z.string().min(1).describe('Upstream provider identifier.'),
-            endpoint: z.string().min(1).describe('Endpoint preset identifier.'),
-            model_id: z.string().min(1).describe('Endpoint model ID measured by nbcl probe.'),
-            capabilities: z
-              .record(
-                z.string().min(1),
-                z
-                  .object({
-                    status: CapabilityStatus,
-                    observed_at: z.string().optional().describe('ISO-8601 timestamp when capability was measured.'),
-                    evidence: z.string().optional().describe('Redacted summary of probe evidence.'),
-                  })
-                  .strict(),
-              )
-              .describe('Measured capability statuses keyed by capability name.'),
+            status: CapabilityStatus,
+            observed_at: z.string().optional().describe('ISO-8601 timestamp when capability was measured.'),
+            evidence: z.string().optional().describe('Redacted summary of probe evidence.'),
           })
           .strict(),
       )
+      .describe('Measured capability statuses keyed by capability name.'),
+  })
+  .strict();
+export type LocalCapabilityEntry = z.infer<typeof LocalCapabilityEntry>;
+
+export const LocalCapabilities = z
+  .object({
+    entries: z
+      .array(LocalCapabilityEntry)
       .default([])
       .describe('Locally measured endpoint capability entries.'),
   })

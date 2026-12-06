@@ -25,6 +25,46 @@
             "minLength": 1,
             "description": "Endpoint model ID measured by nbcl probe."
           },
+          "base_url": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Sanitized endpoint base URL (without userinfo or sensitive query parameters)."
+          },
+          "observed_model": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Actual model identifier returned in the upstream response (detects alias redirection)."
+          },
+          "canonical_model": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Canonical Model Profile id resolved from observed_model."
+          },
+          "protocol": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Wire protocol used during probe (e.g. anthropic-messages, openai-responses)."
+          },
+          "probed_at": {
+            "type": "string",
+            "description": "ISO-8601 timestamp of the most recent probe run."
+          },
+          "token_usage": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Total tokens consumed or estimated across the 4 micro-probes."
+          },
+          "quirks": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "boolean"
+            },
+            "propertyNames": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Measured protocol quirk flags (e.g. reasoning_replay_required)."
+          },
           "capabilities": {
             "type": "object",
             "additionalProperties": {

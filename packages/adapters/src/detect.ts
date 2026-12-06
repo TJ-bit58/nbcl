@@ -54,6 +54,8 @@ export interface DetectionResult {
   canonicalModel?: string;
   endpoint?: string;
   baseUrl?: string;
+  /** Host-configured local/proxy base URL when distinct from upstream baseUrl (e.g. CC Switch :15721). */
+  hostBaseUrl?: string;
   providerName?: string;
   providerId?: string;
   providerKey?: string;
@@ -99,7 +101,7 @@ interface LiveStateHostEntry {
   stackKeys: Record<string, string>;
 }
 
-function safeReadJson(filePath: string): Record<string, unknown> | undefined {
+export function safeReadJson(filePath: string): Record<string, unknown> | undefined {
   try {
     if (!existsSync(filePath)) return undefined;
     const raw = readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
@@ -112,7 +114,7 @@ function safeReadJson(filePath: string): Record<string, unknown> | undefined {
   }
 }
 
-function unquoteTomlString(raw: string): string | undefined {
+export function unquoteTomlString(raw: string): string | undefined {
   const s = raw.trim();
   if (s.startsWith('"') && s.endsWith('"') && s.length >= 2) {
     return cleanValue(s.slice(1, -1).replace(/\\"/g, '"').replace(/\\\\/g, '\\'));
@@ -123,7 +125,7 @@ function unquoteTomlString(raw: string): string | undefined {
   return undefined;
 }
 
-function stripTomlComment(line: string): string {
+export function stripTomlComment(line: string): string {
   let inDouble = false;
   let inSingle = false;
   let escaped = false;
@@ -584,6 +586,7 @@ export async function detectRuntimeModel(opts: DetectOptions): Promise<Detection
 
   // Merge signals by priority: Tier 1 > Tier 2 > Tier 3 > Tier 4
   const baseUrl = statusProbe?.target?.baseUrl ?? meta.baseUrl ?? liveState?.baseUrl;
+  const hostConfiguredBaseUrl = meta.baseUrl;
   const providerKey = decoded.providerKey;
   const stackProviderId = providerKey ? liveState?.stackKeys[providerKey] : undefined;
   const providerName =
@@ -775,6 +778,7 @@ export async function detectRuntimeModel(opts: DetectOptions): Promise<Detection
       canonicalModel: 'generic-external',
       endpoint: inferredEndpoint ?? 'generic-relay',
       baseUrl,
+      hostBaseUrl: hostConfiguredBaseUrl,
       providerName,
       providerId,
       providerKey,
@@ -793,6 +797,7 @@ export async function detectRuntimeModel(opts: DetectOptions): Promise<Detection
     canonicalModel: chosenModel,
     endpoint: inferredEndpoint,
     baseUrl,
+    hostBaseUrl: hostConfiguredBaseUrl,
     providerName,
     providerId,
     providerKey,
@@ -800,6 +805,15 @@ export async function detectRuntimeModel(opts: DetectOptions): Promise<Detection
     suggestProbe: false,
     tiers,
   };
+}
+
+/**
+ * Returns the model ID to pass into `resolveProfiles`: preserves the decoded raw model ID
+ * when runtime detection degraded to `generic-external` so local-probe alias entries match.
+ */
+export function resolveDetectedModelInput(detection: DetectionResult): string | undefined {
+  const rawDecoded = detection.rawModel ? decodeModelId(detection.rawModel).canonical : undefined;
+  return detection.decision === 'degraded-generic' && rawDecoded ? rawDecoded : detection.canonicalModel;
 }
 
 /** Collect all cataloged model IDs and aliases (excluding fallback generic-external). */

@@ -3,6 +3,7 @@ import {
   collectKnownModelIds,
   detectRuntimeModel,
   extractEndpointHints,
+  resolveDetectedModelInput,
   type DetectionResult,
   type HostId,
   type TierTrace,
@@ -12,6 +13,7 @@ import {
   ConfigError,
   DEFAULT_HOST,
   envPresence,
+  hasLocalProbeCapabilities,
   loadProfiles,
   resolveProfiles,
   type Composition,
@@ -199,6 +201,8 @@ export async function runExplain(argv: string[], ctx: ExplainContext): Promise<{
   let detection: ExplainDetectionSummary;
   let effectiveModel = v.model;
   let effectiveEndpoint = v.endpoint;
+  let effectiveBaseUrl: string | undefined;
+  let liveSuggestProbe = false;
   const extraDiagnostics: string[] = [];
 
   if (offlineOverride || (hostId !== 'claude' && hostId !== 'codex')) {
@@ -245,13 +249,10 @@ export async function runExplain(argv: string[], ctx: ExplainContext): Promise<{
     };
 
     if (live.decision === 'apply' || live.decision === 'degraded-generic') {
-      effectiveModel = live.canonicalModel;
+      effectiveModel = resolveDetectedModelInput(live);
       effectiveEndpoint = live.endpoint;
-      if (live.suggestProbe) {
-        extraDiagnostics.push(
-          'Live detection degraded to generic-external (unverified external endpoint); run "nbcl probe" to measure capabilities.',
-        );
-      }
+      effectiveBaseUrl = live.baseUrl;
+      liveSuggestProbe = live.suggestProbe;
     } else if (live.decision === 'auto-bypass') {
       extraDiagnostics.push(
         `Live detection: official native direct (${live.canonicalModel ?? hostId}) -> Auto-Bypass active in Hook Runner (set force_on_native: true to force rules).`,
@@ -263,8 +264,17 @@ export async function runExplain(argv: string[], ctx: ExplainContext): Promise<{
     host: hostId,
     model: effectiveModel,
     endpoint: effectiveEndpoint,
+    baseUrl: effectiveBaseUrl,
     task: v.task,
   });
+  const hasLocalProbe = hasLocalProbeCapabilities(resolved);
+  if (hasLocalProbe) {
+    detection.suggest_probe = false;
+  } else if (liveSuggestProbe) {
+    extraDiagnostics.push(
+      'Live detection degraded to generic-external (unverified external endpoint); run "nbcl probe" to measure capabilities.',
+    );
+  }
   const composed = composeRules(set.rules.values(), resolved, {
     strictBudget: v['strict-budget'] ?? set.config.strict_budget ?? false,
     budgetTokens: set.config.budget_tokens,
