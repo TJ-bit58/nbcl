@@ -802,5 +802,118 @@ describe('nbcl probe (Seam 1: CLI subprocess + local mock upstream)', () => {
       expect(rep.capabilities.tool_choice_required.status).toBe('supported');
       expect(rep.token_budget.actual_total).toBeLessThan(500);
     });
+
+    it('disables thinking on Probe 2 after observing a thinking model so all 4 probes finish <500 tokens, and falls back if thinking=disabled is rejected', async () => {
+      // Case 1: DeepSeek-like thinking model supporting thinking.type="disabled" on Probe 2
+      const seenBodies: Array<Record<string, unknown>> = [];
+      const thinkingMock = await startMockServer((req, res) => {
+        const body = req.json!;
+        seenBodies.push(body);
+        const msgs = (body.messages as Array<Record<string, unknown>>) ?? [];
+        if (body.tool_choice) {
+          sendJson(res, 400, { error: { message: 'Thinking mode does not support forced tool_choice=required or named' } });
+          return;
+        }
+        if (msgs.length >= 3) {
+          sendJson(res, 400, { error: { message: 'Missing reasoning_content in multi-turn history' } });
+          return;
+        }
+        if (Array.isArray(body.tools)) {
+          const disabled = (body.thinking as { type?: string } | undefined)?.type === 'disabled';
+          sendJson(res, 200, {
+            id: 'm2',
+            model: 'deepseek-v4.1-flash',
+            content: disabled
+              ? [{ type: 'tool_use', id: 't2', name: 'nbcl_ping', input: { n: 1 } }]
+              : [{ type: 'thinking', thinking: 'long chain...' }, { type: 'tool_use', id: 't2', name: 'nbcl_ping', input: {} }],
+            usage: { input_tokens: 180, output_tokens: disabled ? 18 : 160 },
+          });
+          return;
+        }
+        sendJson(res, 200, {
+          id: 'm1',
+          model: 'deepseek-v4.1-flash',
+          content: [
+            { type: 'thinking', thinking: 'short' },
+            { type: 'text', text: 'ok' },
+          ],
+          usage: { input_tokens: 20, output_tokens: 12 },
+        });
+      });
+
+      const s1 = sandbox();
+      const r1 = await s1.nbclAsync(
+        ['probe', '--host', 'claude', '--endpoint', thinkingMock.url, '--model', 'deepseek-v4.1-flash', '--json'],
+        { ANTHROPIC_API_KEY: 'sk-probe-thinking-test' },
+      );
+      expect(r1.code, r1.stderr).toBe(0);
+      const rep1 = JSON.parse(r1.stdout);
+      expect(seenBodies).toHaveLength(4);
+      // Probe 1: default thinking; Probe 2: thinking disabled; Probes 3 & 4: default thinking preserved
+      expect(seenBodies[0]!.thinking).toBeUndefined();
+      expect(seenBodies[1]!.thinking).toEqual({ type: 'disabled' });
+      expect(seenBodies[2]!.thinking).toBeUndefined();
+      expect(seenBodies[3]!.thinking).toBeUndefined();
+      expect(rep1.probes.every((p: { status: string }) => p.status !== 'skipped')).toBe(true);
+      expect(rep1.capabilities.thinking.status).toBe('supported');
+      expect(rep1.capabilities.tool_schema_strict.status).toBe('supported');
+      expect(rep1.capabilities.reasoning_replay.status).toBe('partial');
+      expect(rep1.capabilities.tool_choice_named.status).toBe('unsupported');
+      expect(rep1.token_budget.actual_total).toBeLessThan(500);
+
+      // Case 2: Always-on thinking model rejecting thinking.type="disabled" falls back once with max_tokens=64
+      let probe2Attempts = 0;
+      const alwaysOnMock = await startMockServer((req, res) => {
+        const body = req.json!;
+        const msgs = (body.messages as Array<Record<string, unknown>>) ?? [];
+        if (body.tool_choice) {
+          sendJson(res, 400, { error: { message: 'Only auto tool_choice is supported' } });
+          return;
+        }
+        if (msgs.length >= 3) {
+          sendJson(res, 200, { id: 'a3', model: 'minimax-m4', content: [{ type: 'text', text: 'ok' }], usage: { input_tokens: 30, output_tokens: 8 } });
+          return;
+        }
+        if (Array.isArray(body.tools)) {
+          probe2Attempts++;
+          if ((body.thinking as { type?: string } | undefined)?.type === 'disabled') {
+            sendJson(res, 400, { error: { message: 'thinking type disabled is not supported on this model' } });
+            return;
+          }
+          expect(body.max_tokens).toBe(64);
+          sendJson(res, 200, {
+            id: 'a2',
+            model: 'minimax-m4',
+            content: [
+              { type: 'thinking', thinking: 'call tool' },
+              { type: 'tool_use', id: 't2', name: 'nbcl_ping', input: { n: 1 } },
+            ],
+            usage: { input_tokens: 40, output_tokens: 25 },
+          });
+          return;
+        }
+        sendJson(res, 200, {
+          id: 'a1',
+          model: 'minimax-m4',
+          content: [
+            { type: 'thinking', thinking: 'ok' },
+            { type: 'text', text: 'ok' },
+          ],
+          usage: { input_tokens: 15, output_tokens: 8 },
+        });
+      });
+
+      const s2 = sandbox();
+      const r2 = await s2.nbclAsync(
+        ['probe', '--host', 'claude', '--endpoint', alwaysOnMock.url, '--model', 'minimax-m4', '--json'],
+        { ANTHROPIC_API_KEY: 'sk-probe-minimax-test' },
+      );
+      expect(r2.code, r2.stderr).toBe(0);
+      expect(probe2Attempts).toBe(2);
+      const rep2 = JSON.parse(r2.stdout);
+      expect(rep2.capabilities.tool_schema_strict.status).toBe('supported');
+      expect(rep2.capabilities.reasoning_replay.status).toBe('supported');
+      expect(rep2.token_budget.actual_total).toBeLessThan(500);
+    });
   });
 });

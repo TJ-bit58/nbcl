@@ -714,6 +714,80 @@ req.end();
       expect(Buffer.compare(readFileSync(mainConfigPath), beforeBytes)).toBe(0);
       expect(await probePortClosed(report.gatewayPort)).toBe(true);
     });
+
+    it('preserves literal ccs-<key>/gpt-6 catalog slug in Codex aggregation and skips ephemeral catalog on codex-official / gpt-5.5 via CC Switch', async () => {
+      const s = sandbox();
+      const mockCcSwitch = await startSimpleMockServer((req, _body, res) => {
+        if (req.method === 'GET' && req.url === '/status') {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              running: true,
+              active_targets: [
+                {
+                  app_type: 'codex',
+                  provider_name: 'Codex Official',
+                  provider_id: 'codex-official',
+                  model: 'gpt-5.5',
+                },
+              ],
+            }),
+          );
+          return;
+        }
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ id: 'resp_cc', via: 'cc-switch' }));
+      });
+
+      const binDir = join(s.root, 'bin');
+      const inspectCatalogScript = CODEX_GATEWAY_HOST_SCRIPT.replace(
+        'noProxyLower: process.env.no_proxy ?? null,',
+        `noProxyLower: process.env.no_proxy ?? null,
+          ephemeralCatalog: overrides['model_catalog_json'] ? JSON.parse(readFileSync(overrides['model_catalog_json'], 'utf8')) : null,`,
+      );
+      createMockHostBinary(binDir, 'codex', inspectCatalogScript);
+
+      // 1. Official codex-official / gpt-5.5 via CC Switch :15721 -> NO ephemeral catalog override
+      const officialHome = join(s.root, 'codex-official-home');
+      mkdirSync(officialHome, { recursive: true });
+      writeFileSync(
+        join(officialHome, 'config.toml'),
+        `model = "gpt-5.5"\nmodel_provider = "custom"\n\n[model_providers.custom]\nbase_url = "http://127.0.0.1:${mockCcSwitch.port}/v1"\n`,
+        'utf8',
+      );
+      const offRes = await s.nbclAsync(['run', 'codex'], {
+        PATH: binDir,
+        CODEX_HOME: officialHome,
+        NBCL_CC_SWITCH_PORT: String(mockCcSwitch.port),
+        MOCK_REQ_MODEL: 'gpt-5.5',
+      });
+      expect(offRes.code, offRes.stderr).toBe(0);
+      const offReport = JSON.parse(offRes.stdout);
+      expect(offReport.overrides['model_catalog_json']).toBeUndefined();
+      expect(offReport.ephemeralCatalog).toBeNull();
+
+      // 2. Aggregation config.toml pinning ccs-myrelay/gpt-6 -> ephemeral catalog uses literal slug "ccs-myrelay/gpt-6"
+      const aggHome = join(s.root, 'codex-agg-gpt6-home');
+      mkdirSync(aggHome, { recursive: true });
+      writeFileSync(
+        join(aggHome, 'config.toml'),
+        `model = "ccs-myrelay/gpt-6"\nmodel_provider = "custom"\n\n[model_providers.custom]\nbase_url = "http://127.0.0.1:${mockCcSwitch.port}/v1"\n`,
+        'utf8',
+      );
+      const aggRes = await s.nbclAsync(['run', 'codex'], {
+        PATH: binDir,
+        CODEX_HOME: aggHome,
+        NBCL_CC_SWITCH_PORT: String(mockCcSwitch.port),
+        MOCK_REQ_MODEL: 'ccs-myrelay/gpt-6',
+      });
+      expect(aggRes.code, aggRes.stderr).toBe(0);
+      const aggReport = JSON.parse(aggRes.stdout);
+      expect(aggReport.overrides['model_catalog_json']).toBeTruthy();
+      expect(existsSync(aggReport.overrides['model_catalog_json'])).toBe(false);
+      const aggEntry = aggReport.ephemeralCatalog?.models?.find((m: any) => m.slug === 'ccs-myrelay/gpt-6');
+      expect(aggEntry).toBeTruthy();
+      expect(aggEntry.apply_patch_tool_type).toBe('function');
+    });
   });
 
   describe('Concurrency, signal cleanup, and zero-secret redaction', () => {

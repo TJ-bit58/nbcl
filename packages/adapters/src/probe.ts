@@ -27,10 +27,9 @@ import {
   detectRuntimeModel,
   extractEndpointHints,
   safeReadJson,
-  stripTomlComment,
-  unquoteTomlString,
   type DetectionResult,
 } from './detect.js';
+import { stripTomlComment, unquoteTomlString } from './toml-lite.js';
 
 export const MAX_PROBE_BUDGET_TOKENS = 500;
 export const DEFAULT_PROBE_TIMEOUT_MS = 15_000;
@@ -445,7 +444,7 @@ function buildProbePayloads(
   if (protocol === 'anthropic-messages') {
     const tool = {
       name: 'nbcl_ping',
-      description: 'Ping integer n',
+      description: 'Ping',
       input_schema: {
         type: 'object',
         properties: { n: { type: 'integer' } },
@@ -457,44 +456,44 @@ function buildProbePayloads(
       {
         id: 'connectivity_and_alias',
         title: 'Connectivity & real model ID',
-        maxOutputTokens: 12,
+        maxOutputTokens: 8,
         body: {
           model: upstreamModel,
-          max_tokens: 12,
+          max_tokens: 8,
           stream: false,
-          messages: [{ role: 'user', content: 'Reply ok' }],
+          messages: [{ role: 'user', content: 'ok' }],
         },
       },
       {
         id: 'tool_schema_strict',
         title: 'Minimal tool call JSON closure',
-        maxOutputTokens: 40,
+        maxOutputTokens: 32,
         body: {
           model: upstreamModel,
-          max_tokens: 40,
+          max_tokens: 32,
           stream: false,
           tools: [tool],
-          messages: [{ role: 'user', content: 'Call nbcl_ping with n=1' }],
+          messages: [{ role: 'user', content: 'nbcl_ping(n=1)' }],
         },
       },
       {
         id: 'reasoning_replay',
         title: 'Multi-turn tool replay without reasoning block',
-        maxOutputTokens: 20,
+        maxOutputTokens: 12,
         body: {
           model: upstreamModel,
-          max_tokens: 20,
+          max_tokens: 12,
           stream: false,
           tools: [tool],
           messages: [
-            { role: 'user', content: 'Call nbcl_ping with n=1' },
+            { role: 'user', content: 'nbcl_ping(n=1)' },
             {
               role: 'assistant',
-              content: [{ type: 'tool_use', id: 'toolu_nbcl_probe_1', name: 'nbcl_ping', input: { n: 1 } }],
+              content: [{ type: 'tool_use', id: 't1', name: 'nbcl_ping', input: { n: 1 } }],
             },
             {
               role: 'user',
-              content: [{ type: 'tool_result', tool_use_id: 'toolu_nbcl_probe_1', content: 'ok' }],
+              content: [{ type: 'tool_result', tool_use_id: 't1', content: 'ok' }],
             },
           ],
         },
@@ -502,14 +501,14 @@ function buildProbePayloads(
       {
         id: 'tool_choice',
         title: 'Forced/named tool_choice constraint',
-        maxOutputTokens: 28,
+        maxOutputTokens: 20,
         body: {
           model: upstreamModel,
-          max_tokens: 28,
+          max_tokens: 20,
           stream: false,
           tools: [tool],
           tool_choice: { type: 'tool', name: 'nbcl_ping' },
-          messages: [{ role: 'user', content: 'Call nbcl_ping with n=2' }],
+          messages: [{ role: 'user', content: 'nbcl_ping(n=2)' }],
         },
       },
     ];
@@ -519,7 +518,7 @@ function buildProbePayloads(
     const tool = {
       type: 'function',
       name: 'nbcl_ping',
-      description: 'Ping integer n',
+      description: 'Ping',
       parameters: {
         type: 'object',
         properties: { n: { type: 'integer' } },
@@ -531,46 +530,46 @@ function buildProbePayloads(
       {
         id: 'connectivity_and_alias',
         title: 'Connectivity & real model ID',
-        maxOutputTokens: 12,
+        maxOutputTokens: 8,
         body: {
           model: upstreamModel,
-          max_output_tokens: 12,
+          max_output_tokens: 8,
           stream: false,
-          input: [{ role: 'user', content: 'Reply ok' }],
+          input: [{ role: 'user', content: 'ok' }],
         },
       },
       {
         id: 'tool_schema_strict',
         title: 'Minimal tool call JSON closure',
-        maxOutputTokens: 40,
+        maxOutputTokens: 32,
         body: {
           model: upstreamModel,
-          max_output_tokens: 40,
+          max_output_tokens: 32,
           stream: false,
           tools: [tool],
-          input: [{ role: 'user', content: 'Call nbcl_ping with n=1' }],
+          input: [{ role: 'user', content: 'nbcl_ping(n=1)' }],
         },
       },
       {
         id: 'reasoning_replay',
         title: 'Multi-turn tool replay without reasoning block',
-        maxOutputTokens: 20,
+        maxOutputTokens: 12,
         body: {
           model: upstreamModel,
-          max_output_tokens: 20,
+          max_output_tokens: 12,
           stream: false,
           tools: [tool],
           input: [
-            { role: 'user', content: 'Call nbcl_ping with n=1' },
+            { role: 'user', content: 'nbcl_ping(n=1)' },
             {
               type: 'function_call',
-              call_id: 'call_nbcl_probe_1',
+              call_id: 'c1',
               name: 'nbcl_ping',
               arguments: '{"n":1}',
             },
             {
               type: 'function_call_output',
-              call_id: 'call_nbcl_probe_1',
+              call_id: 'c1',
               output: 'ok',
             },
           ],
@@ -579,14 +578,14 @@ function buildProbePayloads(
       {
         id: 'tool_choice',
         title: 'Forced/named tool_choice constraint',
-        maxOutputTokens: 28,
+        maxOutputTokens: 20,
         body: {
           model: upstreamModel,
-          max_output_tokens: 28,
+          max_output_tokens: 20,
           stream: false,
           tools: [tool],
           tool_choice: { type: 'function', name: 'nbcl_ping' },
-          input: [{ role: 'user', content: 'Call nbcl_ping with n=2' }],
+          input: [{ role: 'user', content: 'nbcl_ping(n=2)' }],
         },
       },
     ];
@@ -597,7 +596,7 @@ function buildProbePayloads(
     type: 'function',
     function: {
       name: 'nbcl_ping',
-      description: 'Ping integer n',
+      description: 'Ping',
       parameters: {
         type: 'object',
         properties: { n: { type: 'integer' } },
@@ -610,63 +609,63 @@ function buildProbePayloads(
     {
       id: 'connectivity_and_alias',
       title: 'Connectivity & real model ID',
-      maxOutputTokens: 12,
+      maxOutputTokens: 8,
       body: {
         model: upstreamModel,
-        max_tokens: 12,
+        max_tokens: 8,
         stream: false,
-        messages: [{ role: 'user', content: 'Reply ok' }],
+        messages: [{ role: 'user', content: 'ok' }],
       },
     },
     {
       id: 'tool_schema_strict',
       title: 'Minimal tool call JSON closure',
-      maxOutputTokens: 40,
+      maxOutputTokens: 32,
       body: {
         model: upstreamModel,
-        max_tokens: 40,
+        max_tokens: 32,
         stream: false,
         tools: [tool],
-        messages: [{ role: 'user', content: 'Call nbcl_ping with n=1' }],
+        messages: [{ role: 'user', content: 'nbcl_ping(n=1)' }],
       },
     },
     {
       id: 'reasoning_replay',
       title: 'Multi-turn tool replay without reasoning block',
-      maxOutputTokens: 20,
+      maxOutputTokens: 12,
       body: {
         model: upstreamModel,
-        max_tokens: 20,
+        max_tokens: 12,
         stream: false,
         tools: [tool],
         messages: [
-          { role: 'user', content: 'Call nbcl_ping with n=1' },
+          { role: 'user', content: 'nbcl_ping(n=1)' },
           {
             role: 'assistant',
             content: null,
             tool_calls: [
               {
-                id: 'call_nbcl_probe_1',
+                id: 'c1',
                 type: 'function',
                 function: { name: 'nbcl_ping', arguments: '{"n":1}' },
               },
             ],
           },
-          { role: 'tool', tool_call_id: 'call_nbcl_probe_1', content: 'ok' },
+          { role: 'tool', tool_call_id: 'c1', content: 'ok' },
         ],
       },
     },
     {
       id: 'tool_choice',
       title: 'Forced/named tool_choice constraint',
-      maxOutputTokens: 28,
+      maxOutputTokens: 20,
       body: {
         model: upstreamModel,
-        max_tokens: 28,
+        max_tokens: 20,
         stream: false,
         tools: [tool],
         tool_choice: { type: 'function', function: { name: 'nbcl_ping' } },
-        messages: [{ role: 'user', content: 'Call nbcl_ping with n=2' }],
+        messages: [{ role: 'user', content: 'nbcl_ping(n=2)' }],
       },
     },
   ];
@@ -1242,7 +1241,35 @@ export async function executeCapabilityProbe(opts: ExecuteProbeOptions): Promise
       continue;
     }
 
-    const res = await postJsonDirect(requestUrl, auth.headers, spec.body, timeoutMs);
+    // On thinking models observed in Probe 1, disable thinking for Probe 2 (tool_schema_strict)
+    // so reasoning tokens do not exhaust the <500-token budget or truncate tool_use JSON arguments.
+    // Probes 3 (reasoning_replay) and 4 (tool_choice) intentionally keep default thinking active.
+    let requestBody = spec.body;
+    let disabledThinkingForProbe = false;
+    if (spec.id === 'tool_schema_strict' && observedStructuredThinking) {
+      if (protocol === 'anthropic-messages') {
+        requestBody = { ...spec.body, thinking: { type: 'disabled' } };
+        disabledThinkingForProbe = true;
+      } else if (protocol === 'openai-responses') {
+        requestBody = { ...spec.body, reasoning: { effort: 'none' } };
+        disabledThinkingForProbe = true;
+      }
+    }
+
+    let res = await postJsonDirect(requestUrl, auth.headers, requestBody, timeoutMs);
+
+    if (
+      disabledThinkingForProbe &&
+      res.ok &&
+      (res.statusCode === 400 || res.statusCode === 422) &&
+      /(thinking|reasoning|effort|unknown|unrecognized|extra_forbidden|not\s+supported)/i.test(extractErrorMessage(res))
+    ) {
+      const fallbackBody =
+        protocol === 'openai-responses'
+          ? { ...spec.body, max_output_tokens: 64 }
+          : { ...spec.body, max_tokens: 64 };
+      res = await postJsonDirect(requestUrl, auth.headers, fallbackBody, timeoutMs);
+    }
 
     if (spec.id === 'connectivity_and_alias') {
       if (!res.ok) {

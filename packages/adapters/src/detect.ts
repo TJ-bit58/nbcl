@@ -14,10 +14,14 @@ import {
   isOfficialUrl,
   parseModelDescription,
   sanitizeUrl,
+  type DecodedModel,
   type HostId,
   type KnownEndpointHint,
   type ParsedModelDescription,
 } from './decode.js';
+import { stripTomlComment, unquoteTomlString } from './toml-lite.js';
+
+export { stripTomlComment, unquoteTomlString };
 
 export type DetectionDecision =
   | 'apply'
@@ -112,38 +116,6 @@ export function safeReadJson(filePath: string): Record<string, unknown> | undefi
   } catch {
     return undefined;
   }
-}
-
-export function unquoteTomlString(raw: string): string | undefined {
-  const s = raw.trim();
-  if (s.startsWith('"') && s.endsWith('"') && s.length >= 2) {
-    return cleanValue(s.slice(1, -1).replace(/\\"/g, '"').replace(/\\\\/g, '\\'));
-  }
-  if (s.startsWith("'") && s.endsWith("'") && s.length >= 2) {
-    return cleanValue(s.slice(1, -1));
-  }
-  return undefined;
-}
-
-export function stripTomlComment(line: string): string {
-  let inDouble = false;
-  let inSingle = false;
-  let escaped = false;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i]!;
-    if (escaped) {
-      escaped = false;
-      continue;
-    }
-    if (inDouble && ch === '\\') {
-      escaped = true;
-      continue;
-    }
-    if (!inSingle && ch === '"') inDouble = !inDouble;
-    else if (!inDouble && ch === "'") inSingle = !inSingle;
-    else if (!inDouble && !inSingle && ch === '#') return line.slice(0, i);
-  }
-  return line;
 }
 
 /**
@@ -284,6 +256,101 @@ function claudeSlotForModel(model: string | undefined): 'sonnet' | 'opus' | 'hai
   if (lower === 'haiku' || lower.startsWith('claude-haiku')) return 'haiku';
   if (lower === 'fable' || lower.startsWith('claude-fable')) return 'fable';
   return undefined;
+}
+
+function pickClaudeSlot<T>(
+  slots: Partial<Record<'sonnet' | 'opus' | 'haiku' | 'fable', T>>,
+  activeSlot: 'sonnet' | 'opus' | 'haiku' | 'fable' | undefined,
+  allowFallback: boolean,
+): T | undefined {
+  if (activeSlot) return slots[activeSlot];
+  if (!allowFallback) return undefined;
+  return slots.sonnet ?? slots.opus ?? slots.haiku ?? slots.fable;
+}
+
+interface RouteSignals {
+  viaAggregation: boolean;
+  providerKey?: string;
+  baseUrl?: string;
+  providerName?: string;
+  providerId?: string;
+  statusEndpoint?: string;
+  officialProvider: boolean;
+  confirmedExternal: boolean;
+}
+
+function resolveRouteSignals(params: {
+  host: HostId;
+  activeAgg?: DecodedModel;
+  chosenModel?: string;
+  meta: HostMetadata;
+  matchedDesc?: ParsedModelDescription;
+  statusProbe?: StatusProbeResult;
+  liveState?: LiveStateHostEntry;
+}): RouteSignals {
+  const { host, activeAgg, chosenModel, meta, matchedDesc, statusProbe, liveState } = params;
+  const providerKey = activeAgg?.providerKey;
+  const stackProviderId = providerKey ? liveState?.stackKeys[providerKey] : undefined;
+
+  if (activeAgg) {
+    // In CC Switch aggregation mode (ccs-* from Tier 1 stdin or Tier 3 config), route identity comes
+    // from the aggregation prefix + stackKeys mapping rather than the host's default provider metadata.
+    const providerId = stackProviderId ?? providerKey;
+    const baseUrl = isLoopbackUrl(meta.baseUrl) ? meta.baseUrl : undefined;
+    const officialProvider = isOfficialProviderName(host, providerId);
+    const confirmedExternal = !officialProvider || (!!chosenModel && !isNativeModelId(host, chosenModel));
+    return {
+      viaAggregation: true,
+      providerKey,
+      baseUrl,
+      providerName: undefined,
+      providerId,
+      statusEndpoint: undefined,
+      officialProvider,
+      confirmedExternal,
+    };
+  }
+
+  const baseUrl = statusProbe?.target?.baseUrl ?? meta.baseUrl ?? liveState?.baseUrl;
+  const providerName =
+    statusProbe?.target?.providerName ??
+    matchedDesc?.providerName ??
+    meta.providerName ??
+    liveState?.providerName;
+  const providerId =
+    statusProbe?.target?.providerId ??
+    liveState?.proxyRoute ??
+    liveState?.providerId ??
+    meta.providerId;
+  const officialProvider =
+    isOfficialProviderName(host, providerName) || isOfficialProviderName(host, providerId);
+  const hasOfficialBase = !!baseUrl && isOfficialUrl(host, baseUrl);
+  const hasExternalRemoteBase = !!baseUrl && !isLoopbackUrl(baseUrl) && !hasOfficialBase;
+  const hasLoopbackBase = isLoopbackUrl(baseUrl);
+  const proxyViaStatus = statusProbe?.status === 'hit' && !officialProvider;
+  const proxyViaLiveState =
+    !!liveState &&
+    ((liveState.mode === 'proxy' && liveState.attached !== false) || !!liveState.proxyRoute) &&
+    !officialProvider;
+
+  const confirmedExternal =
+    hasExternalRemoteBase ||
+    (hasLoopbackBase && !officialProvider) ||
+    proxyViaStatus ||
+    proxyViaLiveState ||
+    ((!!providerName || !!providerId) && !officialProvider && !hasOfficialBase) ||
+    (!!chosenModel && !isNativeModelId(host, chosenModel));
+
+  return {
+    viaAggregation: false,
+    providerKey: undefined,
+    baseUrl,
+    providerName,
+    providerId,
+    statusEndpoint: statusProbe?.target?.endpoint,
+    officialProvider,
+    confirmedExternal,
+  };
 }
 
 export function appTypeMatchesHost(appType: unknown, host: HostId): boolean {
@@ -562,22 +629,8 @@ export async function detectRuntimeModel(opts: DetectOptions): Promise<Detection
   const hasExplicitConcreteMetaModel =
     !!metaDecoded.canonical && !slotFromMeta && !isNativeModelId(opts.host, metaDecoded.canonical);
 
-  const matchedDesc = activeSlot
-    ? meta.slotDescriptions[activeSlot]
-    : !hasExplicitConcreteMetaModel
-      ? meta.slotDescriptions.sonnet ??
-        meta.slotDescriptions.opus ??
-        meta.slotDescriptions.haiku ??
-        meta.slotDescriptions.fable
-      : undefined;
-  const matchedSlotModel = activeSlot
-    ? meta.slotModels[activeSlot]
-    : !hasExplicitConcreteMetaModel
-      ? meta.slotModels.sonnet ??
-        meta.slotModels.opus ??
-        meta.slotModels.haiku ??
-        meta.slotModels.fable
-      : undefined;
+  const matchedDesc = pickClaudeSlot(meta.slotDescriptions, activeSlot, !hasExplicitConcreteMetaModel);
+  const matchedSlotModel = pickClaudeSlot(meta.slotModels, activeSlot, !hasExplicitConcreteMetaModel);
 
   const metaHit = !!(
     meta.baseUrl ||
@@ -597,6 +650,11 @@ export async function detectRuntimeModel(opts: DetectOptions): Promise<Detection
   });
 
   // Tier 4: Read-only ~/.cc-switch/live-state.json
+  const activeAgg = decoded.viaAggregation
+    ? decoded
+    : !decoded.canonical && metaDecoded.viaAggregation
+      ? metaDecoded
+      : undefined;
   const liveState = readCcSwitchLiveState(opts.host, homeDir);
   const liveHit = !!(
     liveState &&
@@ -606,7 +664,7 @@ export async function detectRuntimeModel(opts: DetectOptions): Promise<Detection
       liveState.providerName ||
       liveState.baseUrl ||
       (liveState.attached && liveState.mode === 'proxy') ||
-      (decoded.providerKey && liveState.stackKeys[decoded.providerKey]))
+      (activeAgg?.providerKey && liveState.stackKeys[activeAgg.providerKey]))
   );
   tiers.push({
     tier: 4,
@@ -620,27 +678,6 @@ export async function detectRuntimeModel(opts: DetectOptions): Promise<Detection
 
   // Merge signals by priority: Tier 1 > Tier 2 > Tier 3 > Tier 4
   const hostConfiguredBaseUrl = meta.baseUrl;
-  const providerKey = decoded.providerKey;
-  const stackProviderId = providerKey ? liveState?.stackKeys[providerKey] : undefined;
-
-  // In CC Switch aggregation mode (ccs-*), route identity comes from the aggregation prefix
-  // and stackKeys mapping rather than the host's default/non-stack target metadata.
-  const baseUrl = decoded.viaAggregation
-    ? (isLoopbackUrl(meta.baseUrl) ? meta.baseUrl : undefined)
-    : (statusProbe?.target?.baseUrl ?? meta.baseUrl ?? liveState?.baseUrl);
-  const providerName = decoded.viaAggregation
-    ? undefined
-    : (statusProbe?.target?.providerName ??
-      matchedDesc?.providerName ??
-      meta.providerName ??
-      liveState?.providerName);
-  const providerId = decoded.viaAggregation
-    ? (stackProviderId ?? providerKey)
-    : (statusProbe?.target?.providerId ??
-      stackProviderId ??
-      liveState?.proxyRoute ??
-      liveState?.providerId ??
-      meta.providerId);
 
   let chosenModel: string | undefined;
   let winningTier: 1 | 2 | 3 | 4 | null = null;
@@ -657,6 +694,11 @@ export async function detectRuntimeModel(opts: DetectOptions): Promise<Detection
     chosenModel = decoded.canonical;
     winningTier = 1;
     source = 'stdin.model';
+  } else if (!decoded.canonical && metaDecoded.viaAggregation && metaDecoded.canonical) {
+    // Tier 3 host config explicitly pins a CC Switch aggregation model (e.g. ~/.codex/config.toml)
+    chosenModel = metaDecoded.canonical;
+    winningTier = 3;
+    source = 'host-metadata (cc-switch aggregation)';
   } else {
     // Either Tier 1 was missing, or Tier 1 is a native alias (could be masked behind CC Switch routing)
     const statusDecoded = decodeModelId(statusProbe?.target?.model);
@@ -711,26 +753,17 @@ export async function detectRuntimeModel(opts: DetectOptions): Promise<Detection
     }
   }
 
-  const officialProvider =
-    isOfficialProviderName(opts.host, providerName) || isOfficialProviderName(opts.host, providerId);
-  const hasOfficialBase = !!baseUrl && isOfficialUrl(opts.host, baseUrl);
-  const hasExternalRemoteBase = !!baseUrl && !isLoopbackUrl(baseUrl) && !hasOfficialBase;
-  const hasLoopbackBase = isLoopbackUrl(baseUrl);
-  const proxyViaStatus = !decoded.viaAggregation && statusProbe?.status === 'hit' && !officialProvider;
-  const proxyViaLiveState =
-    !decoded.viaAggregation &&
-    !!liveState &&
-    ((liveState.mode === 'proxy' && liveState.attached !== false) || !!liveState.proxyRoute) &&
-    !officialProvider;
-
-  const confirmedExternal = decoded.viaAggregation
-    ? !officialProvider || (!!chosenModel && !isNativeModelId(opts.host, chosenModel))
-    : hasExternalRemoteBase ||
-      (hasLoopbackBase && !officialProvider) ||
-      proxyViaStatus ||
-      proxyViaLiveState ||
-      ((!!providerName || !!providerId) && !officialProvider && !hasOfficialBase) ||
-      (!!chosenModel && !isNativeModelId(opts.host, chosenModel));
+  const route = resolveRouteSignals({
+    host: opts.host,
+    activeAgg,
+    chosenModel,
+    meta,
+    matchedDesc,
+    statusProbe,
+    liveState,
+  });
+  const { baseUrl, providerName, providerId, providerKey, confirmedExternal, viaAggregation } = route;
+  const rawModelOut = activeAgg?.raw ?? decoded.raw ?? chosenModel;
 
   // Branch 1: No signal at all -> silent Auto-Bypass + log
   if (!chosenModel && !confirmedExternal && !baseUrl && !providerName && !providerId) {
@@ -758,13 +791,13 @@ export async function detectRuntimeModel(opts: DetectOptions): Promise<Detection
         reason: 'force-on-native',
         tier: winningTier,
         source,
-        rawModel: decoded.raw ?? chosenModel,
+        rawModel: rawModelOut,
         canonicalModel: chosenModel ?? 'generic-external',
         baseUrl,
         providerName,
         providerId,
         providerKey,
-        viaAggregation: decoded.viaAggregation,
+        viaAggregation,
         suggestProbe: false,
         tiers,
       };
@@ -774,20 +807,20 @@ export async function detectRuntimeModel(opts: DetectOptions): Promise<Detection
       reason: 'native-official-direct',
       tier: winningTier,
       source,
-      rawModel: decoded.raw ?? chosenModel,
+      rawModel: rawModelOut,
       canonicalModel: chosenModel,
       baseUrl,
       providerName,
       providerId,
       providerKey,
-      viaAggregation: decoded.viaAggregation,
+      viaAggregation,
       suggestProbe: false,
       tiers,
     };
   }
 
   // Branch 3 & 4: External model or endpoint -> resolve endpoint & known vs generic-external
-  const statusEndpoint = decoded.viaAggregation ? undefined : statusProbe?.target?.endpoint;
+  const statusEndpoint = route.statusEndpoint;
   const knownEndpointSet = opts.knownEndpoints
     ? new Set(opts.knownEndpoints.map((e) => e.endpoint))
     : undefined;
@@ -818,7 +851,7 @@ export async function detectRuntimeModel(opts: DetectOptions): Promise<Detection
       reason: !chosenModel || chosenIsNative ? 'opaque-external-route' : 'uncataloged-external-model',
       tier: winningTier,
       source,
-      rawModel: decoded.raw ?? chosenModel,
+      rawModel: rawModelOut,
       canonicalModel: 'generic-external',
       endpoint: inferredEndpoint ?? 'generic-relay',
       baseUrl,
@@ -826,7 +859,7 @@ export async function detectRuntimeModel(opts: DetectOptions): Promise<Detection
       providerName,
       providerId,
       providerKey,
-      viaAggregation: decoded.viaAggregation,
+      viaAggregation,
       suggestProbe: true,
       tiers,
     };
@@ -837,7 +870,7 @@ export async function detectRuntimeModel(opts: DetectOptions): Promise<Detection
     reason: 'recognized-external-model',
     tier: winningTier,
     source,
-    rawModel: decoded.raw ?? chosenModel,
+    rawModel: rawModelOut,
     canonicalModel: chosenModel,
     endpoint: inferredEndpoint,
     baseUrl,
@@ -845,7 +878,7 @@ export async function detectRuntimeModel(opts: DetectOptions): Promise<Detection
     providerName,
     providerId,
     providerKey,
-    viaAggregation: decoded.viaAggregation,
+    viaAggregation,
     suggestProbe: false,
     tiers,
   };

@@ -1164,5 +1164,28 @@ describe('Dual-host 3-stage guardrails, contracts, Fail-Open, and cold-start bud
     });
     expect(aggBadPatch.code).toBe(0);
     expect(aggBadPatch.json.hookSpecificOutput.permissionDecision).toBe('deny');
+
+    // Case D: Tier 3 ~/.codex/config.toml pins ccs-myrelay/gpt-6 without stdin.model (e.g. explain / run)
+    sAgg.writeHome(
+      '.codex/config.toml',
+      [
+        'model = "ccs-myrelay/gpt-6"',
+        'model_provider = "custom"',
+        '',
+        '[model_providers.custom]',
+        `base_url = "http://127.0.0.1:${mockOfficial.port}/v1"`,
+      ].join('\n'),
+    );
+    const tier3AggRes = await sAgg.runHook({
+      host: 'codex',
+      event: 'SessionStart',
+      stdin: { session_id: 'gpt6-tier3-agg' },
+      env: { NBCL_CC_SWITCH_PORT: String(mockOfficial.port) },
+    });
+    expect(tier3AggRes.code).toBe(0);
+    const tier3Ctx = String(tier3AggRes.json?.hookSpecificOutput?.additionalContext ?? '');
+    expect(tier3Ctx).toContain('model profile "generic-external"');
+    expect(tier3Ctx).toContain('codex-apply-patch-format');
+    expect(tier3Ctx).toContain('conservative-tool-args');
   });
 });

@@ -31,18 +31,21 @@ const CLAUDE_SAFE_TOP_LEVEL_FILES = [
 
 const NBCL_RULE_FILE_RE = /^nbcl-.*\.md$/i;
 
-export interface ClaudeGroupBIsolationOptions {
-  /** Optional loopback base URL override (e.g. Layer 2 Transparent Fault Proxy) for Group B. */
+export interface ClaudeIsolationOptions {
+  /** Optional loopback base URL override (e.g. Layer 2 Transparent Fault Proxy). */
   anthropicBaseUrl?: string;
 }
 
-export interface ClaudeGroupBIsolation {
+export interface ClaudeIsolation {
   configDir: string;
   env: NodeJS.ProcessEnv;
   strippedNbclHooks: number;
   excludedNbclRules: string[];
   cleanup(): void;
 }
+
+export type ClaudeGroupBIsolationOptions = ClaudeIsolationOptions;
+export type ClaudeGroupBIsolation = ClaudeIsolation;
 
 export { mergeNoProxyEnv as mergeLoopbackNoProxy };
 
@@ -128,11 +131,11 @@ function createClaudeIsolatedConfigDir(
   env: NodeJS.ProcessEnv,
   opts: {
     prefix: string;
-    stripNbclHooks: boolean;
+    excludeNbcl: boolean;
     disableNbcl: boolean;
     anthropicBaseUrl?: string;
   },
-): ClaudeGroupBIsolation {
+): ClaudeIsolation {
   const sourceDir = resolveClaudeDir(env);
   const tempDir = mkdtempSync(join(tmpdir(), opts.prefix));
   let strippedNbclHooks = 0;
@@ -152,13 +155,13 @@ function createClaudeIsolatedConfigDir(
       strippedNbclHooks += copySanitizedClaudeSettings(
         join(sourceDir, 'settings.json'),
         join(tempDir, 'settings.json'),
-        { stripNbclHooks: opts.stripNbclHooks, envOverrides: settingsEnvOverrides },
+        { stripNbclHooks: opts.excludeNbcl, envOverrides: settingsEnvOverrides },
       );
       const localSrc = join(sourceDir, 'settings.local.json');
       if (existsSync(localSrc)) {
         // Also apply env overrides to settings.local.json when present so it cannot override settings.json back to real upstream
         strippedNbclHooks += copySanitizedClaudeSettings(localSrc, join(tempDir, 'settings.local.json'), {
-          stripNbclHooks: opts.stripNbclHooks,
+          stripNbclHooks: opts.excludeNbcl,
           envOverrides: settingsEnvOverrides,
         });
       }
@@ -170,10 +173,10 @@ function createClaudeIsolatedConfigDir(
         }
       }
 
-      copyRulesDir(join(sourceDir, 'rules'), join(tempDir, 'rules'), opts.stripNbclHooks, excludedNbclRules);
+      copyRulesDir(join(sourceDir, 'rules'), join(tempDir, 'rules'), opts.excludeNbcl, excludedNbclRules);
     } else if (settingsEnvOverrides) {
       copySanitizedClaudeSettings(join(sourceDir, 'settings.json'), join(tempDir, 'settings.json'), {
-        stripNbclHooks: opts.stripNbclHooks,
+        stripNbclHooks: opts.excludeNbcl,
         envOverrides: settingsEnvOverrides,
       });
     }
@@ -212,11 +215,11 @@ function createClaudeIsolatedConfigDir(
  */
 export function createClaudeGroupBIsolation(
   env: NodeJS.ProcessEnv = process.env,
-  opts: ClaudeGroupBIsolationOptions = {},
-): ClaudeGroupBIsolation {
+  opts: ClaudeIsolationOptions = {},
+): ClaudeIsolation {
   return createClaudeIsolatedConfigDir(env, {
     prefix: 'nbcl-eval-claude-b-',
-    stripNbclHooks: true,
+    excludeNbcl: true,
     disableNbcl: true,
     anthropicBaseUrl: opts.anthropicBaseUrl,
   });
@@ -229,11 +232,11 @@ export function createClaudeGroupBIsolation(
  */
 export function createClaudeCandidateIsolation(
   env: NodeJS.ProcessEnv = process.env,
-  opts: ClaudeGroupBIsolationOptions = {},
-): ClaudeGroupBIsolation {
+  opts: ClaudeIsolationOptions = {},
+): ClaudeIsolation {
   return createClaudeIsolatedConfigDir(env, {
     prefix: 'nbcl-eval-claude-c-',
-    stripNbclHooks: false,
+    excludeNbcl: false,
     disableNbcl: false,
     anthropicBaseUrl: opts.anthropicBaseUrl,
   });

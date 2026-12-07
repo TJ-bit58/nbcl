@@ -207,12 +207,14 @@ function previewText(text: string, maxLen = 400): string {
   return `${trimmed.slice(0, maxLen)}...`;
 }
 
-function extractClaudeModelUsage(raw: unknown): {
+interface NormalizedUsage {
   inputTokens: number;
   outputTokens: number;
   cacheReadTokens?: number;
   cacheCreationTokens?: number;
-} | undefined {
+}
+
+function extractClaudeModelUsage(raw: unknown): NormalizedUsage | undefined {
   const map = asObject(raw);
   if (!map) return undefined;
   let baseInput = 0;
@@ -250,15 +252,7 @@ function extractClaudeModelUsage(raw: unknown): {
  *   so total input tokens include all three.
  * - OpenAI Responses (`codex`): `cached_input_tokens` is already a subset of `input_tokens`, so do not add it.
  */
-function extractHostUsage(
-  raw: unknown,
-  host: EvalHost,
-): {
-  inputTokens: number;
-  outputTokens: number;
-  cacheReadTokens?: number;
-  cacheCreationTokens?: number;
-} | undefined {
+function extractHostUsage(raw: unknown, host: EvalHost): NormalizedUsage | undefined {
   const u = asObject(raw);
   if (!u) return undefined;
   const baseInput = typeof u.input_tokens === 'number' ? u.input_tokens : 0;

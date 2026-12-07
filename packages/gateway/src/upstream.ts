@@ -10,6 +10,9 @@ import {
   extractLoopbackPort,
   fetchCcSwitchStatusRaw,
   inferEndpointName,
+  isNativeModelId,
+  isOfficialProviderName,
+  isOfficialUrl,
   resolveCcSwitchPort,
   resolveDetectedModelInput,
   sanitizeUrl,
@@ -32,8 +35,12 @@ export interface ResolvedGatewayUpstream {
   displayUpstreamUrl: string;
   /** Endpoint preset or URL used for Capability Registry / Endpoint Overlay resolution. */
   endpoint: string;
-  /** Optional detected model ID for capability resolution fallback. */
+  /** Optional detected model ID for capability resolution fallback (decoded canonical/input). */
   detectedModel?: string;
+  /** Literal model slug configured on the host (preserves ccs-<key>/<model> in aggregation mode). */
+  rawModel?: string;
+  /** True when routing to a non-official external provider/relay (false on official native routes). */
+  isExternalRoute: boolean;
   /** Human-readable provenance of how upstreamUrl was chosen. */
   source: string;
 }
@@ -109,7 +116,8 @@ export async function resolveGatewayUpstream(
       upstreamUrl: operational,
       displayUpstreamUrl: display,
       endpoint: ep,
-      ...(explicitModel ? { detectedModel: explicitModel } : {}),
+      ...(explicitModel ? { detectedModel: explicitModel, rawModel: explicitModel } : {}),
+      isExternalRoute: !isOfficialUrl(opts.host, display),
       source: opts.upstream ? 'cli:--upstream' : 'env:NBCL_GATEWAY_UPSTREAM',
     };
   }
@@ -134,6 +142,21 @@ export async function resolveGatewayUpstream(
       detected.hostBaseUrl !== undefined && extractLoopbackPort(detected.hostBaseUrl) === ccPort;
     if (matched || hostAlreadyTargetsCc) {
       const ccSwitchUrl = hostAlreadyTargetsCc ? detected.hostBaseUrl! : `http://127.0.0.1:${ccPort}`;
+      // When host config pins a CC Switch aggregation model (ccs-*), preserve its route & literal slug
+      // instead of letting /status's default host target override it.
+      if (detected.viaAggregation) {
+        const ep = opts.endpoint ?? detected.endpoint ?? 'generic-relay';
+        return {
+          upstreamUrl: ccSwitchUrl,
+          displayUpstreamUrl: ccSwitchUrl,
+          endpoint: ep,
+          detectedModel: resolveDetectedModelInput(detected) ?? detected.canonicalModel ?? detected.rawModel,
+          rawModel: detected.rawModel,
+          isExternalRoute: detected.decision !== 'auto-bypass',
+          source: `cc-switch 127.0.0.1:${ccPort} (chaining via local router)`,
+        };
+      }
+
       const decodedMatchedModel = matched?.model
         ? decodeModelId(matched.model).canonical ?? matched.model
         : undefined;
@@ -164,11 +187,19 @@ export async function resolveGatewayUpstream(
           knownEndpoints,
         }) ??
         'generic-relay';
+      const matchedIsOfficial =
+        !!matched &&
+        (isOfficialProviderName(opts.host, matched.providerName) ||
+          isOfficialProviderName(opts.host, matched.providerId)) &&
+        (!decodedMatchedModel || isNativeModelId(opts.host, decodedMatchedModel));
+      const isExternalRoute = matched ? !matchedIsOfficial : detected.decision !== 'auto-bypass';
       return {
         upstreamUrl: ccSwitchUrl,
         displayUpstreamUrl: ccSwitchUrl,
         endpoint: ep,
         detectedModel: decodedMatchedModel ?? resolveDetectedModelInput(detected) ?? detected.canonicalModel ?? detected.rawModel,
+        rawModel: matched?.model ?? detected.rawModel,
+        isExternalRoute,
         source: `cc-switch 127.0.0.1:${ccPort} (chaining via local router)`,
       };
     }
@@ -196,6 +227,8 @@ export async function resolveGatewayUpstream(
       displayUpstreamUrl: display,
       endpoint: ep,
       detectedModel: resolveDetectedModelInput(detected) ?? detected.canonicalModel ?? detected.rawModel,
+      rawModel: detected.rawModel,
+      isExternalRoute: detected.decision !== 'auto-bypass',
       source: detected.hostBaseUrl
         ? `detected:${detected.source} (chaining via local router)`
         : `detected:${detected.source}`,
@@ -210,6 +243,7 @@ export async function resolveGatewayUpstream(
         upstreamUrl: operational,
         displayUpstreamUrl: display,
         endpoint: inferred,
+        isExternalRoute: !isOfficialUrl(opts.host, display),
         source: 'cli:--endpoint',
       };
     }
@@ -220,6 +254,7 @@ export async function resolveGatewayUpstream(
         upstreamUrl: operational,
         displayUpstreamUrl: display,
         endpoint: preset.endpoint,
+        isExternalRoute: !isOfficialUrl(opts.host, display),
         source: `endpoint-preset:${preset.endpoint}`,
       };
     }

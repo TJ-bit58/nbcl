@@ -7,7 +7,7 @@ import {
 } from '@nbcl/core/runtime';
 import { atomicWriteBytesIdempotent, resolveCodexDir, resolveHomeDir } from './atomic-fs.js';
 import { cleanValue, isNativeModelId } from './decode.js';
-import { stripTomlComment, unquoteTomlString } from './detect.js';
+import { stripTomlComment, unquoteTomlString } from './toml-lite.js';
 import {
   buildCodexModelCatalog,
   buildCodexProfileToml,
