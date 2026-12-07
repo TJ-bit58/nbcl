@@ -707,5 +707,67 @@ describe('nbcl probe (Seam 1: CLI subprocess + local mock upstream)', () => {
         expect(surface).not.toContain(hashToken);
       }
     });
+
+    it('probes tool_choice required/any independently when named tool_choice is rejected without rejecting required', async () => {
+      const seenToolChoices: unknown[] = [];
+      const mock = await startMockServer((req, res) => {
+        const body = req.json!;
+        const msgs = (body.messages as Array<Record<string, unknown>>) ?? [];
+        if (body.tool_choice) {
+          seenToolChoices.push(body.tool_choice);
+          const tc = body.tool_choice as { type?: string };
+          if (tc.type === 'tool') {
+            sendJson(res, 400, { error: { message: 'Invalid tool_choice parameter' } });
+            return;
+          }
+          if (tc.type === 'any') {
+            sendJson(res, 200, {
+              id: 'msg_tc_any',
+              model: 'kimi-k3.1-pro',
+              content: [{ type: 'tool_use', id: 'toolu_any', name: 'nbcl_ping', input: { n: 2 } }],
+              usage: { input_tokens: 28, output_tokens: 14 },
+            });
+            return;
+          }
+        }
+        if (msgs.length >= 3) {
+          sendJson(res, 200, {
+            id: 'msg_3',
+            model: 'kimi-k3.1-pro',
+            content: [{ type: 'text', text: 'ok' }],
+            usage: { input_tokens: 25, output_tokens: 6 },
+          });
+        } else if (Array.isArray(body.tools)) {
+          sendJson(res, 200, {
+            id: 'msg_2',
+            model: 'kimi-k3.1-pro',
+            content: [{ type: 'tool_use', id: 'toolu_2', name: 'nbcl_ping', input: { n: 1 } }],
+            usage: { input_tokens: 30, output_tokens: 14 },
+          });
+        } else {
+          sendJson(res, 200, {
+            id: 'msg_1',
+            model: 'kimi-k3.1-pro',
+            content: [{ type: 'text', text: 'ok' }],
+            usage: { input_tokens: 16, output_tokens: 6 },
+          });
+        }
+      });
+
+      const s = sandbox();
+      const res = await s.nbclAsync(
+        ['probe', '--host', 'claude', '--endpoint', mock.url, '--model', 'kimi-k3.1-pro', '--json'],
+        { ANTHROPIC_API_KEY: 'sk-probe-kimi-test-1234' },
+      );
+      expect(res.code, res.stderr).toBe(0);
+      const rep = JSON.parse(res.stdout);
+      expect(seenToolChoices).toEqual([
+        { type: 'tool', name: 'nbcl_ping' },
+        { type: 'any' },
+      ]);
+      expect(rep.capabilities.tool_choice_named.status).toBe('unsupported');
+      expect(rep.capabilities.tool_choice_required.status).toBe('supported');
+      expect(rep.token_budget.actual_total).toBeLessThan(500);
+    });
   });
 });

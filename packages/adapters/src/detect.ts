@@ -527,7 +527,7 @@ export async function detectRuntimeModel(opts: DetectOptions): Promise<Detection
   const meta = readHostMetadata(opts.host, env, homeDir);
 
   // Tier 2: Direct loopback /status probe
-  // Skip when port is disabled OR host explicitly configures a non-loopback remote baseUrl (direct mode)
+  // Skip when port is disabled OR host explicitly configures a non-loopback remote baseUrl (non-proxy remote endpoint)
   const statusPort = resolveStatusPort(opts, env, meta.baseUrl);
   const explicitNonLoopbackBase = !!meta.baseUrl && !isLoopbackUrl(meta.baseUrl);
   const skipStatus = statusPort === null || explicitNonLoopbackBase;

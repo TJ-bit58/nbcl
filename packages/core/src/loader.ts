@@ -46,7 +46,10 @@ export function builtinDir(): string {
 }
 
 export function userDir(env: NodeJS.ProcessEnv = process.env): string {
-  return env.NBCL_HOME ? resolve(env.NBCL_HOME) : join(homedir(), '.nbcl');
+  const nbclHome = env.NBCL_HOME?.trim();
+  if (nbclHome) return resolve(nbclHome);
+  const home = env.HOME?.trim() || env.USERPROFILE?.trim() || homedir();
+  return join(home, '.nbcl');
 }
 
 function formatZod(file: string, err: ZodError): string {

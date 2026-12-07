@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { parseArgs } from 'node:util';
 import {
   collectKnownModelIds,
@@ -11,6 +12,7 @@ import {
 import {
   composeRules,
   ConfigError,
+  DEFAULT_BUDGET_TOKENS,
   DEFAULT_HOST,
   envPresence,
   hasLocalProbeCapabilities,
@@ -91,16 +93,19 @@ export function buildReport(
   layers: string[],
   detection: ExplainDetectionSummary,
   extraDiagnostics: string[] = [],
+  bypassed = false,
 ) {
-  const diagnostics = [...extraDiagnostics, ...r.diagnostics, ...c.warnings];
+  const diagnostics = [...extraDiagnostics, ...(bypassed ? [] : r.diagnostics), ...c.warnings];
   return {
     layers,
     detection,
     host: r.host,
-    model: { requested: r.requestedModel, profile: r.model },
-    endpoint: r.overlay ?? null,
+    model: bypassed
+      ? { requested: detection.raw_model ?? detection.canonical_model ?? '(none)', profile: null }
+      : { requested: r.requestedModel, profile: r.model },
+    endpoint: bypassed ? null : (r.overlay ?? null),
     task: r.task,
-    capabilities: r.registry,
+    capabilities: bypassed ? {} : r.registry,
     rules: c.manifest.rules,
     skipped: c.manifest.skipped,
     manifest: {
@@ -125,8 +130,12 @@ export function renderText(rep: ExplainReport, color: boolean): string {
   const tierLabel = rep.detection.tier ? `tier ${rep.detection.tier} (${rep.detection.source})` : rep.detection.source;
   out.push(`Detection: ${rep.detection.mode} | ${rep.detection.decision} | ${toAscii(tierLabel)}`);
   out.push(`Host:      ${rep.host.id} (${rep.host.name})`);
-  const alias = rep.model.requested !== rep.model.profile.id ? ` (requested: ${rep.model.requested})` : '';
-  out.push(`Model:     ${rep.model.profile.id}${alias}, family ${rep.model.profile.family}`);
+  if (rep.model.profile) {
+    const alias = rep.model.requested !== rep.model.profile.id ? ` (requested: ${rep.model.requested})` : '';
+    out.push(`Model:     ${rep.model.profile.id}${alias}, family ${rep.model.profile.family}`);
+  } else {
+    out.push(`Model:     (bypassed${rep.model.requested && rep.model.requested !== '(none)' ? `: ${rep.model.requested}` : ''})`);
+  }
   out.push(
     `Endpoint:  ${rep.endpoint ? `${rep.endpoint.provider}/${rep.endpoint.endpoint}/${rep.endpoint.model_id}` : '(none)'}`,
   );
@@ -203,6 +212,7 @@ export async function runExplain(argv: string[], ctx: ExplainContext): Promise<{
   let effectiveEndpoint = v.endpoint;
   let effectiveBaseUrl: string | undefined;
   let liveSuggestProbe = false;
+  let liveBypassed = false;
   const extraDiagnostics: string[] = [];
 
   if (offlineOverride || (hostId !== 'claude' && hostId !== 'codex')) {
@@ -254,8 +264,14 @@ export async function runExplain(argv: string[], ctx: ExplainContext): Promise<{
       effectiveBaseUrl = live.baseUrl;
       liveSuggestProbe = live.suggestProbe;
     } else if (live.decision === 'auto-bypass') {
+      liveBypassed = true;
       extraDiagnostics.push(
         `Live detection: official native direct (${live.canonicalModel ?? hostId}) -> Auto-Bypass active in Hook Runner (set force_on_native: true to force rules).`,
+      );
+    } else if (live.decision === 'no-signal-bypass') {
+      liveBypassed = true;
+      extraDiagnostics.push(
+        'Live detection: no usable model/endpoint signal -> silent Auto-Bypass active in Hook Runner (pass --model <id> or --endpoint <name> for offline simulation).',
       );
     }
   }
@@ -267,18 +283,37 @@ export async function runExplain(argv: string[], ctx: ExplainContext): Promise<{
     baseUrl: effectiveBaseUrl,
     task: v.task,
   });
-  const hasLocalProbe = hasLocalProbeCapabilities(resolved);
-  if (hasLocalProbe) {
-    detection.suggest_probe = false;
-  } else if (liveSuggestProbe) {
-    extraDiagnostics.push(
-      'Live detection degraded to generic-external (unverified external endpoint); run "nbcl probe" to measure capabilities.',
-    );
+  const strictBudget = v['strict-budget'] ?? set.config.strict_budget ?? false;
+  const budgetTokens = set.config.budget_tokens ?? DEFAULT_BUDGET_TOKENS;
+  let composed: Composition;
+  if (liveBypassed) {
+    composed = {
+      addendum: '',
+      warnings: [],
+      manifest: {
+        hash: createHash('sha256').update('').digest('hex'),
+        rules: [],
+        skipped: [],
+        total_tokens: 0,
+        budget_tokens: budgetTokens,
+        strict_budget: strictBudget,
+        over_budget: false,
+      },
+    };
+  } else {
+    const hasLocalProbe = hasLocalProbeCapabilities(resolved);
+    if (hasLocalProbe) {
+      detection.suggest_probe = false;
+    } else if (liveSuggestProbe) {
+      extraDiagnostics.push(
+        'Live detection degraded to generic-external (unverified external endpoint); run "nbcl probe" to measure capabilities.',
+      );
+    }
+    composed = composeRules(set.rules.values(), resolved, {
+      strictBudget,
+      budgetTokens: set.config.budget_tokens,
+    });
   }
-  const composed = composeRules(set.rules.values(), resolved, {
-    strictBudget: v['strict-budget'] ?? set.config.strict_budget ?? false,
-    budgetTokens: set.config.budget_tokens,
-  });
-  const report = buildReport(resolved, composed, ctx.env, set.layers, detection, extraDiagnostics);
+  const report = buildReport(resolved, composed, ctx.env, set.layers, detection, extraDiagnostics, liveBypassed);
   return { stdout: v.json ? JSON.stringify(report, null, 2) + '\n' : renderText(report, ctx.color) };
 }

@@ -8,4 +8,4 @@ evidence:
   level: observed
   source: NBCL research 01/02; blind edits without reading current file context cause patch and type errors
 ---
-Every file edit is preceded by reading the current content of the target file region in this session so surrounding context, imports, types, and formatting match the live repository state. Editing from recalled snippets or unverified assumptions about line contents introduces drift and patch failures; reading the target section first ensures minimal, accurate replacements.
+Read the current target file region in this session before editing so imports, types, and formatting match the live repository state rather than recalled snippets or unverified assumptions.

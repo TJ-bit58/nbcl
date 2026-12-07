@@ -4,7 +4,7 @@ import type { AddressInfo } from 'node:net';
 import type { Readable } from 'node:stream';
 import zlib from 'node:zlib';
 import { decodeModelId, type HostId } from '@nbcl/adapters';
-import { loadProfiles, resolveProfiles, type ProfileSet, type Resolved } from '@nbcl/core';
+import { loadProfiles, redact, resolveProfiles, type ProfileSet, type Resolved } from '@nbcl/core';
 import { firstHeaderValue, parseRequestToIR, serializeIR, type CanonicalRequestIR } from './canonical-ir.js';
 import { normalizeRequest } from './normalizer.js';
 import { ReasoningStateStore, type ReasoningStateStoreOptions } from './reasoning-store.js';
@@ -218,7 +218,7 @@ export async function createThinGateway(options: ThinGatewayOptions): Promise<Th
   try {
     upstreamParsed = new URL(options.upstreamUrl);
   } catch {
-    throw new Error(`Invalid upstreamUrl "${options.upstreamUrl}"`);
+    throw new Error(`Invalid upstreamUrl "${redact(options.upstreamUrl)}"`);
   }
   if (upstreamParsed.protocol !== 'http:' && upstreamParsed.protocol !== 'https:') {
     throw new Error(`Unsupported upstreamUrl protocol "${upstreamParsed.protocol}"`);

@@ -169,27 +169,25 @@ describe('Seam 1 matrix regression: 2 hosts x 6 built-in models x 3 endpoints (3
           expect(rep.host.id, label).toBe(host);
           expect(rep.model.profile.id, label).toBe(m.canonical);
 
-          // 2. Core baseline rules always present
+          // 2. Core baseline rules always present on both hosts (including Priority 100 strict-scope-boundary & Priority 70 read-before-edit)
           expect(applied, label).toEqual(
             expect.arrayContaining([
               'verify-before-completion',
               'no-fabricated-evidence',
+              'strict-scope-boundary',
+              'read-before-edit',
               'windows-path-and-shell-hygiene',
               'tool-error-recovery-loop',
             ]),
           );
 
-          // 3. Host exclusivity and already_covered_tags deduplication
+          // 3. Host exclusivity (codex-apply-patch-format is Codex-only)
           if (host === 'claude') {
             expect(applied, label).not.toContain('codex-apply-patch-format');
-            expect(applied, label).not.toContain('read-before-edit');
-            expect(alreadyCovered, label).toContain('read-before-edit');
-            expect(applied, label).toContain('strict-scope-boundary');
+            expect(alreadyCovered, label).not.toContain('read-before-edit');
           } else {
             expect(applied, label).toContain('codex-apply-patch-format');
-            expect(applied, label).toContain('read-before-edit');
-            expect(applied, label).not.toContain('strict-scope-boundary');
-            expect(alreadyCovered, label).toContain('strict-scope-boundary');
+            expect(alreadyCovered, label).not.toContain('strict-scope-boundary');
           }
 
           // 4. reasoning-verbosity mutual exclusion

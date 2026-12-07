@@ -4,6 +4,5 @@ name: Claude Code
 version_range: ">=2.1.251"
 protocol: anthropic-messages
 already_covered_tags:
-  - read-before-edit
   - native-tool-search
   - claude-permission-prompts

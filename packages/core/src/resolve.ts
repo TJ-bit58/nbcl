@@ -1,5 +1,6 @@
 import { ConfigError } from './errors.js';
 import type { ProfileSet } from './loader.js';
+import { redact } from './redact.js';
 import type {
   CapabilityStatus,
   EndpointOverlay,
@@ -229,7 +230,7 @@ export function resolveProfiles(set: ProfileSet, cli: ResolveRequest): Resolved 
   if (rawEndpoint && /^https?:\/\//i.test(rawEndpoint.trim())) {
     const parsedUrl = cleanHttpUrl(rawEndpoint);
     if (!parsedUrl) {
-      throw new ConfigError(`Invalid endpoint URL "${rawEndpoint}".`);
+      throw new ConfigError(`Invalid endpoint URL "${redact(rawEndpoint)}".`);
     }
     effectiveBaseUrl ??= parsedUrl;
     const localByUrl = set.local.entries.find((e) => e.base_url === parsedUrl);

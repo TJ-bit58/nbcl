@@ -893,4 +893,34 @@ describe('Dual-host 3-stage guardrails, contracts, Fail-Open, and cold-start bud
     expect(overheadMs).toBeLessThan(200);
     expect(hookMedian).toBeLessThan(800);
   });
+
+  it('normalizes minimal user endpoint model_overrides missing aliases/required_headers without failing open', async () => {
+    const s = hookSandbox();
+    s.writeNbcl(
+      'endpoints/custom-minimal.yaml',
+      [
+        'provider: custom',
+        'endpoint: custom-minimal',
+        'base_url: https://custom-minimal.example.com/v1',
+        'model_id: "*"',
+        'canonical_model: "*"',
+        'model_overrides:',
+        '  my-ds-alias:',
+        '    canonical_model: deepseek',
+        '    capabilities:',
+        '      tool_schema_strict: supported',
+      ].join('\n') + '\n',
+    );
+    const res = await s.runHook({
+      host: 'claude',
+      event: 'SessionStart',
+      stdin: { session_id: 'minimal-override-1', model: 'my-ds-alias' },
+      env: { ANTHROPIC_BASE_URL: 'https://custom-minimal.example.com/v1' },
+    });
+    expect(res.code).toBe(0);
+    const ctx = String(res.json?.hookSpecificOutput?.additionalContext ?? '');
+    expect(ctx).toContain('NBCL behavior addendum:');
+    expect(ctx).toContain('thinking-model-convergence');
+    expect(ctx).not.toContain('conservative-tool-args');
+  });
 });

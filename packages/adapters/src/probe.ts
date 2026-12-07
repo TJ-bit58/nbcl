@@ -1481,27 +1481,74 @@ export async function executeCapabilityProbe(opts: ExecuteProbeOptions): Promise
       continue;
     }
 
-    // Probe 4: tool_choice
+    // Probe 4: tool_choice (named first; if rejected without explicitly ruling out required/any, follow up with required/any)
     if (res.statusCode === 400 || res.statusCode === 422) {
       const errSummary = scrub(extractErrorMessage(res));
-      const namedOnly = /\bnamed\b|\bspecific\s+tool\b/i.test(errSummary) && !/\brequired\b|\bany\b|\bauto\b/i.test(errSummary);
-      const reqStatus: CapabilityStatus = namedOnly ? 'unknown' : 'unsupported';
       const namedStatus: CapabilityStatus = 'unsupported';
-      const ev = `HTTP ${res.statusCode}: forced/named tool_choice rejected (${errSummary})`;
-      recordCap('tool_choice_required', reqStatus, ev);
-      recordCap('tool_choice_named', namedStatus, ev);
+      const explicitlyRejectsRequired = /\brequired\b|\bany\b|\bonly\s+auto\b/i.test(errSummary);
+      let reqStatus: CapabilityStatus = 'unsupported';
+      let reqEvidence = `HTTP ${res.statusCode}: forced/named tool_choice rejected (${errSummary})`;
+      let combinedActualTokens: number | null = null;
+      let combinedEst = est;
+
+      if (!explicitlyRejectsRequired) {
+        const requiredChoice = protocol === 'anthropic-messages' ? { type: 'any' } : 'required';
+        const reqBody = { ...spec.body, tool_choice: requiredChoice };
+        const reqEst = estimateTokens(JSON.stringify(reqBody)) + spec.maxOutputTokens;
+        if (!sawAnyActualUsage || cumulativeActualTokens + reqEst < MAX_PROBE_BUDGET_TOKENS) {
+          combinedEst += reqEst;
+          const reqRes = await postJsonDirect(requestUrl, auth.headers, reqBody, timeoutMs);
+          if (!reqRes.ok) {
+            reqStatus = 'unknown';
+            reqEvidence = `HTTP ${res.statusCode}: named tool_choice rejected (${errSummary}); required/any follow-up network error (${scrub(reqRes.networkError ?? 'network error')})`;
+          } else if (reqRes.statusCode === 400 || reqRes.statusCode === 422) {
+            const reqErr = scrub(extractErrorMessage(reqRes));
+            reqStatus = 'unsupported';
+            reqEvidence = `HTTP ${res.statusCode}: named tool_choice rejected (${errSummary}); HTTP ${reqRes.statusCode}: required/any also rejected (${reqErr})`;
+          } else {
+            const reqParsed =
+              reqRes.statusCode && reqRes.statusCode >= 200 && reqRes.statusCode < 300
+                ? extractResponse(protocol, reqRes)
+                : undefined;
+            if (reqParsed?.usageTokens !== null && reqParsed?.usageTokens !== undefined) {
+              sawAnyActualUsage = true;
+              cumulativeActualTokens += reqParsed.usageTokens;
+              combinedActualTokens = reqParsed.usageTokens;
+            }
+            if (reqParsed?.hasStructuredThinking) observedStructuredThinking = true;
+            if (reqParsed?.hasThinkTagPollution) observedThinkPollution = true;
+            if (!reqParsed || reqRes.statusCode! >= 300 || reqParsed.inlineError) {
+              reqStatus = 'unknown';
+              reqEvidence = `HTTP ${res.statusCode}: named tool_choice rejected (${errSummary}); required/any follow-up inconclusive (${scrub(reqParsed?.inlineError ?? extractErrorMessage(reqRes))})`;
+            } else if (reqParsed.toolCall && reqParsed.toolCall.name === 'nbcl_ping') {
+              reqStatus = 'supported';
+              reqEvidence = `HTTP ${res.statusCode}: named tool_choice rejected (${errSummary}); HTTP ${reqRes.statusCode}: required/any honored (invoked nbcl_ping)`;
+            } else {
+              reqStatus = 'partial';
+              reqEvidence = `HTTP ${res.statusCode}: named tool_choice rejected (${errSummary}); HTTP ${reqRes.statusCode}: required/any accepted but model did not invoke nbcl_ping`;
+            }
+          }
+        } else {
+          reqStatus = 'unknown';
+          reqEvidence = `HTTP ${res.statusCode}: named tool_choice rejected (${errSummary}); required/any follow-up skipped to stay within token budget`;
+        }
+      }
+
+      const namedEvidence = `HTTP ${res.statusCode}: named tool_choice rejected (${errSummary})`;
+      recordCap('tool_choice_required', reqStatus, reqEvidence);
+      recordCap('tool_choice_named', namedStatus, namedEvidence);
       steps.push({
         id: spec.id,
         title: spec.title,
-        status: 'rejected',
+        status: reqStatus === 'supported' || reqStatus === 'partial' ? 'degraded' : 'rejected',
         http_status: res.statusCode,
-        estimated_tokens: est,
-        actual_tokens: null,
+        estimated_tokens: combinedEst,
+        actual_tokens: combinedActualTokens,
         capabilities: {
-          tool_choice_required: { status: reqStatus, evidence: ev },
-          tool_choice_named: { status: namedStatus, evidence: ev },
+          tool_choice_required: { status: reqStatus, evidence: reqEvidence },
+          tool_choice_named: { status: namedStatus, evidence: namedEvidence },
         },
-        evidence: ev,
+        evidence: reqEvidence,
       });
     } else if (!parsed || res.statusCode! >= 300 || parsed.inlineError) {
       const errSummary = scrub(parsed?.inlineError ?? extractErrorMessage(res));

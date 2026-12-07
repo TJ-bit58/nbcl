@@ -93,6 +93,33 @@ function safeParseRule(file: string): BehaviorRule | undefined {
   }
 }
 
+function normalizeStringArray(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((x): x is string => typeof x === 'string') : [];
+}
+
+function normalizeRecord<T>(value: unknown): Record<string, T> {
+  return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, T>) : {};
+}
+
+function normalizeModelOverrides(raw: unknown): EndpointOverlay['model_overrides'] {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: EndpointOverlay['model_overrides'] = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
+    const ov = value as Partial<EndpointOverlay['model_overrides'][string]>;
+    if (typeof ov.canonical_model !== 'string' || !ov.canonical_model) continue;
+    out[key] = {
+      ...ov,
+      canonical_model: ov.canonical_model,
+      aliases: normalizeStringArray(ov.aliases),
+      capabilities: normalizeRecord(ov.capabilities),
+      required_headers: normalizeStringArray(ov.required_headers),
+      quirks: normalizeRecord(ov.quirks),
+    };
+  }
+  return out;
+}
+
 function applyDirLayer(set: ProfileSet, name: LayerName, dir: string): void {
   if (!existsSync(dir)) return;
   set.layers.push(name);
@@ -116,7 +143,7 @@ function applyDirLayer(set: ProfileSet, name: LayerName, dir: string): void {
         ...h,
         id: h.id,
         name: h.name,
-        already_covered_tags: h.already_covered_tags ?? [],
+        already_covered_tags: normalizeStringArray(h.already_covered_tags),
       });
     }
   }
@@ -127,10 +154,10 @@ function applyDirLayer(set: ProfileSet, name: LayerName, dir: string): void {
         ...m,
         id: m.id,
         family: m.family,
-        aliases: m.aliases ?? [],
-        capabilities: m.capabilities ?? {},
-        behavior_traits: m.behavior_traits ?? [],
-        known_limitations: m.known_limitations ?? [],
+        aliases: normalizeStringArray(m.aliases),
+        capabilities: normalizeRecord(m.capabilities),
+        behavior_traits: normalizeStringArray(m.behavior_traits),
+        known_limitations: normalizeStringArray(m.known_limitations),
       });
     }
   }
@@ -151,11 +178,11 @@ function applyDirLayer(set: ProfileSet, name: LayerName, dir: string): void {
           endpoint: e.endpoint,
           model_id: e.model_id,
           canonical_model: e.canonical_model,
-          protocols: e.protocols ?? [],
-          capabilities: e.capabilities ?? {},
-          required_headers: e.required_headers ?? [],
-          quirks: e.quirks ?? {},
-          model_overrides: e.model_overrides ?? {},
+          protocols: normalizeStringArray(e.protocols),
+          capabilities: normalizeRecord(e.capabilities),
+          required_headers: normalizeStringArray(e.required_headers),
+          quirks: normalizeRecord(e.quirks),
+          model_overrides: normalizeModelOverrides(e.model_overrides),
         },
       );
     }

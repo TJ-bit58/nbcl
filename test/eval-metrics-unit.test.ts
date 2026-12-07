@@ -395,6 +395,17 @@ describe('Normalized Eval Trace parser & 4 core metrics (unit boundaries)', () =
     expect(cmpSmall.gate.token_overhead_passed).toBe(true);
     expect(cmpSmall.gate.passed).toBe(true);
 
+    // Case 4b: Multi-turn task (+50% total, +2500 total tokens over 5 baseline turns = +500 tok/baseline-turn)
+    // PASSES when addendumTokens <= 1500, and FAILS when addendumTokens > 1500
+    const bMultiTurn = makeTrial('B', 't1', 1, { passed: false, verified: false, tokens: 5000 });
+    bMultiTurn.metrics.assistantTurns = 5;
+    const cMultiTurn = makeTrial('C-native', 't1', 1, { passed: true, verified: true, tokens: 7500 });
+    cMultiTurn.metrics.assistantTurns = 5;
+    const gBMulti = aggregateGroupMetrics('B', [bMultiTurn]);
+    const gCMulti = aggregateGroupMetrics('C-native', [cMultiTurn]);
+    expect(compareGroups(gBMulti, gCMulti, { addendumTokens: 750 }).gate.token_overhead_passed).toBe(true);
+    expect(compareGroups(gBMulti, gCMulti, { addendumTokens: 2000 }).gate.token_overhead_passed).toBe(false);
+
     // Case 5: k=3 pass@1 mean and consistency calculation
     const gK3 = aggregateGroupMetrics('C-native', [
       makeTrial('C-native', 't1', 1, { passed: true, verified: true, tokens: 2000 }),

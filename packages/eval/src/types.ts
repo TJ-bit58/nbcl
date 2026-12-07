@@ -178,6 +178,7 @@ export interface GroupSummary {
   total_output_tokens: number;
   total_tokens: number;
   avg_total_tokens: number;
+  avg_assistant_turns?: number;
   total_duration_ms: number;
   avg_duration_ms: number;
   tasks: TaskGroupAggregate[];

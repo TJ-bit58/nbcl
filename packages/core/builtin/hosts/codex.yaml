@@ -4,6 +4,5 @@ name: Codex CLI
 version_range: ">=0.164.0"
 protocol: openai-responses
 already_covered_tags:
-  - scope-boundary
   - codex-sandbox-permissions
   - codex-approval-policy

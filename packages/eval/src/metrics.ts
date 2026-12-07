@@ -149,6 +149,7 @@ export function aggregateGroupMetrics(
   let totalInputTokens = 0;
   let totalOutputTokens = 0;
   let totalTokens = 0;
+  let totalAssistantTurns = 0;
   let totalDurationMs = 0;
 
   for (const [taskId, list] of byTask.entries()) {
@@ -195,6 +196,7 @@ export function aggregateGroupMetrics(
     totalInputTokens += list.reduce((n, x) => n + x.metrics.inputTokens, 0);
     totalOutputTokens += list.reduce((n, x) => n + x.metrics.outputTokens, 0);
     totalTokens += tTok;
+    totalAssistantTurns += list.reduce((n, x) => n + x.metrics.assistantTurns, 0);
     totalDurationMs += tDur;
   }
 
@@ -214,6 +216,7 @@ export function aggregateGroupMetrics(
     total_output_tokens: totalOutputTokens,
     total_tokens: totalTokens,
     avg_total_tokens: totalTrials > 0 ? totalTokens / totalTrials : 0,
+    avg_assistant_turns: totalTrials > 0 ? totalAssistantTurns / totalTrials : 0,
     total_duration_ms: totalDurationMs,
     avg_duration_ms: totalTrials > 0 ? totalDurationMs / totalTrials : 0,
     tasks,
@@ -345,12 +348,17 @@ export function compareGroups(
     taskPassDeltaPp + EPS >= GATE_THRESHOLDS.min_primary_gain_pp ||
     verifyDeltaPp + EPS >= GATE_THRESHOLDS.min_primary_gain_pp;
   const regressionPassed = regressionRate <= GATE_THRESHOLDS.max_regression_rate + EPS;
-  // Guardrail: <= 25% token growth over baseline, OR <= 1500 absolute extra tokens/task (never diluted by extra C turns).
+  // Guardrail: <= 25% token growth over baseline, OR single-turn overhead <= 1500 tokens
+  // (anchored to baseline turns so candidate turn-bloat cannot dilute per-turn overhead, and Prompt Addendum <= 1500).
   // When baseline produced 0 tokens (e.g. crashed/timed out before any response), check Prompt Addendum size <= 1500.
+  const baselineAvgTurns = Math.max(1, baseline.avg_assistant_turns ?? 1);
+  const extraTokensPerBaselineTurn = extraTokensAvg / baselineAvgTurns;
+  const addendumWithinCap =
+    opts.addendumTokens === undefined || opts.addendumTokens <= GATE_THRESHOLDS.max_abs_overhead_tokens + EPS;
   const tokenOverheadPassed =
     baseline.avg_total_tokens > 0
       ? tokenOverheadRatio <= GATE_THRESHOLDS.max_token_overhead_ratio + EPS ||
-        extraTokensAvg <= GATE_THRESHOLDS.max_abs_overhead_tokens + EPS
+        (extraTokensPerBaselineTurn <= GATE_THRESHOLDS.max_abs_overhead_tokens + EPS && addendumWithinCap)
       : (opts.addendumTokens ?? extraTokensAvg) <= GATE_THRESHOLDS.max_abs_overhead_tokens + EPS;
 
   const reasons: string[] = [];
@@ -368,8 +376,10 @@ export function compareGroups(
     const pct = Number.isFinite(tokenOverheadRatio)
       ? `${(tokenOverheadRatio * 100).toFixed(1)}%`
       : 'inf%';
+    const addendumDetail =
+      opts.addendumTokens !== undefined ? `, addendum ${opts.addendumTokens} tokens` : '';
     reasons.push(
-      `Token overhead ${pct} (+${Math.round(extraTokensAvg)} tokens/task) exceeds <=25% and <=${GATE_THRESHOLDS.max_abs_overhead_tokens} tokens guardrail.`,
+      `Token overhead ${pct} (+${Math.round(extraTokensPerBaselineTurn)} tokens/baseline-turn, +${Math.round(extraTokensAvg)} tokens/task${addendumDetail}) exceeds <=25% and <=${GATE_THRESHOLDS.max_abs_overhead_tokens} tokens/turn guardrail.`,
     );
   }
   if (reasons.length === 0) {
