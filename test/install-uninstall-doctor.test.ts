@@ -358,6 +358,9 @@ describe('nbcl install (Seam 1: CLI subprocess)', () => {
     expect(res.stdout).toContain('hooks.json');
     expect(res.stdout).toContain('nbcl.config.toml');
     expect(res.stdout).toContain('/hooks');
+    // Dry-run previews must preserve multiline JSON/TOML newlines (never flatten newlines to "?")
+    expect(res.stdout).toContain('{\n  "hooks": {');
+    expect(res.stdout).not.toContain('{?  "hooks":');
 
     // Zero filesystem writes anywhere
     expect(readFileSync(join(s.homeDir, '.claude', 'settings.json'), 'utf8')).toBe(originalClaude);

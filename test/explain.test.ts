@@ -404,5 +404,53 @@ describe('nbcl explain (Seam 1: CLI subprocess)', () => {
       expect(noSignalTxt.stdout).toContain('(bypassed)');
       expect(noSignalTxt.stdout).toContain('(none)');
     });
+
+    it('prefers explicit primary ANTHROPIC_MODEL over unrelated slot defaults and auto-bypasses codex-official', () => {
+      const s = sandbox();
+      s.homeFile(
+        '.claude/settings.json',
+        JSON.stringify({
+          env: {
+            ANTHROPIC_BASE_URL: 'https://opencode.ai/zen/go',
+            ANTHROPIC_MODEL: 'deepseek-v4.1-flash[1M]',
+            ANTHROPIC_DEFAULT_SONNET_MODEL: 'glm-5.4[1m]',
+            ANTHROPIC_DEFAULT_OPUS_MODEL: 'glm-5.3-flash[1m]',
+          },
+        }),
+      );
+      const claudeRep = s.json(['--host', 'claude']);
+      expect(claudeRep.detection).toMatchObject({
+        mode: 'live',
+        decision: 'apply',
+        tier: 3,
+        canonical_model: 'deepseek-v4.1-flash',
+      });
+      expect(claudeRep.model.profile.id).toBe('deepseek');
+      expect(claudeRep.endpoint?.endpoint).toBe('opencode-go');
+
+      // Codex with gpt-5.5 + CC Switch live-state proxy_route "codex-official" must Auto-Bypass
+      s.homeFile('.codex/config.toml', 'model = "gpt-5.5"\n');
+      s.homeFile(
+        '.cc-switch/live-state.json',
+        JSON.stringify({
+          apps: {
+            codex: {
+              mode: 'proxy',
+              attached: true,
+              proxy_route: 'codex-official',
+            },
+          },
+        }),
+      );
+      const codexRep = s.json(['--host', 'codex']);
+      expect(codexRep.detection).toMatchObject({
+        mode: 'live',
+        decision: 'auto-bypass',
+        canonical_model: 'gpt-5.5',
+      });
+      expect(codexRep.model.profile).toBeNull();
+      expect(codexRep.rules).toEqual([]);
+      expect(codexRep.manifest.total_tokens).toBe(0);
+    });
   });
 });

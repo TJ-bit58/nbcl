@@ -186,9 +186,9 @@ export function isOfficialProviderName(host: HostId, providerName: unknown): boo
   const name = cleanValue(providerName);
   if (!name) return false;
   if (host === 'claude') {
-    return /^(anthropic|claude(\s+official|\s+code)?)$/i.test(name);
+    return /^(anthropic([-_\s]+official)?|claude([-_\s]+(official|code))?)$/i.test(name);
   }
-  return /^(openai|chatgpt|codex(\s+official)?)$/i.test(name);
+  return /^(openai([-_\s]+official)?|chatgpt|codex([-_\s]+(official|cli))?)$/i.test(name);
 }
 
 function urlHostname(rawUrl: string | undefined): string | undefined {

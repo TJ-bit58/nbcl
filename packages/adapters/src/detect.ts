@@ -554,21 +554,30 @@ export async function detectRuntimeModel(opts: DetectOptions): Promise<Detection
   }
 
   // Record Tier 3 trace
+  const metaDecoded = decodeModelId(meta.model);
   const slotFromStdin = opts.host === 'claude' ? claudeSlotForModel(decoded.canonical) : undefined;
-  const matchedDesc =
-    slotFromStdin
-      ? meta.slotDescriptions[slotFromStdin]
-      : meta.slotDescriptions.sonnet ??
+  const slotFromMeta =
+    !slotFromStdin && opts.host === 'claude' ? claudeSlotForModel(metaDecoded.canonical) : undefined;
+  const activeSlot = slotFromStdin ?? slotFromMeta;
+  const hasExplicitConcreteMetaModel =
+    !!metaDecoded.canonical && !slotFromMeta && !isNativeModelId(opts.host, metaDecoded.canonical);
+
+  const matchedDesc = activeSlot
+    ? meta.slotDescriptions[activeSlot]
+    : !hasExplicitConcreteMetaModel
+      ? meta.slotDescriptions.sonnet ??
         meta.slotDescriptions.opus ??
         meta.slotDescriptions.haiku ??
-        meta.slotDescriptions.fable;
-  const matchedSlotModel =
-    slotFromStdin
-      ? meta.slotModels[slotFromStdin]
-      : meta.slotModels.sonnet ??
+        meta.slotDescriptions.fable
+      : undefined;
+  const matchedSlotModel = activeSlot
+    ? meta.slotModels[activeSlot]
+    : !hasExplicitConcreteMetaModel
+      ? meta.slotModels.sonnet ??
         meta.slotModels.opus ??
         meta.slotModels.haiku ??
-        meta.slotModels.fable;
+        meta.slotModels.fable
+      : undefined;
 
   const metaHit = !!(
     meta.baseUrl ||
@@ -648,20 +657,22 @@ export async function detectRuntimeModel(opts: DetectOptions): Promise<Detection
       chosenModel = statusDecoded.canonical;
       winningTier = 2;
       source = 'cc-switch /status';
-    } else if (matchedDesc?.model) {
+    }
+    if (!chosenModel && matchedDesc?.model) {
       chosenModel = decodeModelId(matchedDesc.model).canonical ?? matchedDesc.model;
       winningTier = 3;
       source = 'host-metadata (model description)';
-    } else if (matchedSlotModel) {
+    }
+    if (!chosenModel && matchedSlotModel) {
       const slotDecoded = decodeModelId(matchedSlotModel);
       if (slotDecoded.canonical && (!tier1Native || !isNativeModelId(opts.host, slotDecoded.canonical))) {
         chosenModel = slotDecoded.canonical;
         winningTier = 3;
         source = 'host-metadata (slot model)';
       }
-    } else if (meta.model) {
-      const metaDecoded = decodeModelId(meta.model);
-      if (metaDecoded.canonical && (!tier1Native || !isNativeModelId(opts.host, metaDecoded.canonical))) {
+    }
+    if (!chosenModel && metaDecoded.canonical) {
+      if (!tier1Native || !isNativeModelId(opts.host, metaDecoded.canonical)) {
         chosenModel = metaDecoded.canonical;
         winningTier = 3;
         source = 'host-metadata';

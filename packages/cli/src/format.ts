@@ -21,6 +21,10 @@ export function toAscii(text: string): string {
   return text.replace(/[^\x20-\x7e]/g, '?');
 }
 
+export function toAsciiMultiline(text: string): string {
+  return text.replace(/[^\t\n\r\x20-\x7e]/g, '?');
+}
+
 export function parseHostSelection(rawHost: string | undefined): HostSelection {
   const val = rawHost ?? 'all';
   if (val !== 'claude' && val !== 'codex' && val !== 'all') {
@@ -59,7 +63,7 @@ export function renderFileChanges(
     out.push(heading('Dry-Run Change Preview', color));
     for (const p of previews) {
       out.push(`--- [${p.host}] ${toAscii(p.path)} ---`);
-      out.push(toAscii(p.preview), '');
+      out.push(toAsciiMultiline(p.preview), '');
     }
   }
   return out;

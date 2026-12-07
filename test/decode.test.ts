@@ -4,6 +4,7 @@ import {
   decodeModelId,
   extractLoopbackPort,
   isNativeModelId,
+  isOfficialProviderName,
   isOfficialUrl,
   parseModelDescription,
   sanitizeUrl,
@@ -156,6 +157,18 @@ describe('ccs-* aggregation decoder and zero-secret metadata helpers (pure bound
       expect(isNativeModelId('codex', 'o3-mini')).toBe(true);
       expect(isNativeModelId('codex', 'codex-mini-latest')).toBe(true);
       expect(isNativeModelId('codex', 'deepseek-v4-pro')).toBe(false);
+
+      // Official provider names accept space, hyphen, and underscore separators (e.g. CC Switch live-state.json)
+      expect(isOfficialProviderName('codex', 'codex-official')).toBe(true);
+      expect(isOfficialProviderName('codex', 'codex_official')).toBe(true);
+      expect(isOfficialProviderName('codex', 'Codex Official')).toBe(true);
+      expect(isOfficialProviderName('codex', 'openai-official')).toBe(true);
+      expect(isOfficialProviderName('codex', 'deepseek-official')).toBe(false);
+      expect(isOfficialProviderName('codex', 'codex-relay')).toBe(false);
+      expect(isOfficialProviderName('claude', 'claude-official')).toBe(true);
+      expect(isOfficialProviderName('claude', 'claude-code')).toBe(true);
+      expect(isOfficialProviderName('claude', 'anthropic-official')).toBe(true);
+      expect(isOfficialProviderName('claude', 'opencode-go')).toBe(false);
     });
   });
 });
