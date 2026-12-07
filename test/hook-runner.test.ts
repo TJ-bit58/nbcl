@@ -923,4 +923,246 @@ describe('Dual-host 3-stage guardrails, contracts, Fail-Open, and cold-start bud
     expect(ctx).toContain('thinking-model-convergence');
     expect(ctx).not.toContain('conservative-tool-args');
   });
+
+  it('Codex aggregation (DSflash) resolves deepseek + codex-apply-patch-format while preserving strict Auto-Bypass on codex-official / gpt-5.5', async () => {
+    const s = hookSandbox();
+    const mock = await startMockCcSwitch((req, res) => {
+      if (req.url === '/status') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            running: true,
+            active_targets: [
+              {
+                app_type: 'codex',
+                provider_name: 'Codex Official',
+                provider_id: 'codex-official',
+                model: 'gpt-5.5',
+              },
+            ],
+          }),
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    // Simulate real CC Switch Codex aggregation state where default provider is codex-official
+    s.writeHome(
+      '.codex/config.toml',
+      [
+        'model = "gpt-5.5"',
+        'model_provider = "custom"',
+        '',
+        '[model_providers.custom]',
+        'name = "CC Switch Proxy"',
+        `base_url = "http://127.0.0.1:${mock.port}/v1"`,
+      ].join('\n'),
+    );
+    s.writeHome(
+      '.cc-switch/live-state.json',
+      JSON.stringify({
+        apps: {
+          codex: {
+            mode: 'proxy',
+            attached: true,
+            provider_id: 'codex-official',
+            provider_name: 'Codex Official',
+            model: 'gpt-5.5',
+            stack: {
+              keys: {
+                oc: 'opencode-go',
+              },
+            },
+          },
+        },
+      }),
+    );
+
+    const env = { NBCL_CC_SWITCH_PORT: String(mock.port) };
+
+    // 1. Aggregation calls to DSflash variants resolve deepseek + opencode-go + codex-apply-patch-format
+    for (const model of [
+      'ccs-oc/deepseek-v4.1-flash',
+      'ccs-oc/deepseek-flash',
+      'ccs-oc/dsflash',
+      'ccs-oc/DSflash',
+    ]) {
+      const res = await s.runHook({
+        host: 'codex',
+        event: 'SessionStart',
+        stdin: { session_id: `codex-agg-${model}`, model },
+        env,
+      });
+      expect(res.code, model).toBe(0);
+      const ctx = String(res.json?.hookSpecificOutput?.additionalContext ?? '');
+      expect(ctx, model).toContain('model profile "deepseek"');
+      expect(ctx, model).toContain('via endpoint opencode-go');
+      expect(ctx, model).toContain('codex-apply-patch-format');
+      expect(ctx, model).not.toContain('nbcl probe');
+    }
+
+    // 2. Switching back to official native gpt-5.5 strictly Auto-Bypasses (zero prompt injection, zero tool blocking)
+    const officialStart = await s.runHook({
+      host: 'codex',
+      event: 'SessionStart',
+      stdin: { session_id: 'codex-official-1', model: 'gpt-5.5' },
+      env,
+    });
+    expect(officialStart.code).toBe(0);
+    expect(officialStart.json).toEqual({});
+
+    const officialPreTool = await s.runHook({
+      host: 'codex',
+      event: 'PreToolUse',
+      stdin: {
+        session_id: 'codex-official-1',
+        model: 'gpt-5.5',
+        tool_name: 'apply_patch',
+        tool_input: { command: 'raw text not checked on official native bypass' },
+      },
+      env,
+    });
+    expect(officialPreTool.code).toBe(0);
+    expect(officialPreTool.json).toEqual({});
+  });
+
+  it('Relay-hosted gpt-6 series never falsely Auto-Bypasses and applies generic-external + codex-apply-patch-format guardrails', async () => {
+    // Case A: Direct third-party relay URL in ~/.codex/config.toml
+    const sDirect = hookSandbox();
+    sDirect.writeHome(
+      '.codex/config.toml',
+      [
+        'model = "gpt-6"',
+        'model_provider = "my_relay"',
+        '',
+        '[model_providers.my_relay]',
+        'name = "Third-Party Relay"',
+        'base_url = "https://relay.example.com/v1"',
+      ].join('\n'),
+    );
+    const directRes = await sDirect.runHook({
+      host: 'codex',
+      event: 'SessionStart',
+      stdin: { session_id: 'gpt6-direct', model: 'gpt-6' },
+    });
+    expect(directRes.code).toBe(0);
+    const directCtx = String(directRes.json?.hookSpecificOutput?.additionalContext ?? '');
+    expect(directCtx).toContain('model profile "generic-external"');
+    expect(directCtx).toContain('codex-apply-patch-format');
+    expect(directCtx).toContain('conservative-tool-args');
+    expect(directCtx).toContain('nbcl probe');
+
+    // Case B: Non-official CC Switch proxy route serving gpt-6.1-codex
+    const sProxy = hookSandbox();
+    const mockRelay = await startMockCcSwitch((req, res) => {
+      if (req.url === '/status') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            running: true,
+            active_targets: [
+              {
+                app_type: 'codex',
+                provider_name: 'External GPT Relay',
+                provider_id: 'ext-gpt-relay',
+                model: 'gpt-6.1-codex',
+                base_url: 'https://relay.example.com/v1',
+              },
+            ],
+          }),
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    sProxy.writeHome(
+      '.codex/config.toml',
+      [
+        'model = "gpt-6.1-codex"',
+        'model_provider = "custom"',
+        '',
+        '[model_providers.custom]',
+        `base_url = "http://127.0.0.1:${mockRelay.port}/v1"`,
+      ].join('\n'),
+    );
+    const proxyRes = await sProxy.runHook({
+      host: 'codex',
+      event: 'SessionStart',
+      stdin: { session_id: 'gpt6-proxy', model: 'gpt-6.1-codex' },
+      env: { NBCL_CC_SWITCH_PORT: String(mockRelay.port) },
+    });
+    expect(proxyRes.code).toBe(0);
+    const proxyCtx = String(proxyRes.json?.hookSpecificOutput?.additionalContext ?? '');
+    expect(proxyCtx).toContain('model profile "generic-external"');
+    expect(proxyCtx).toContain('codex-apply-patch-format');
+    expect(proxyCtx).toContain('conservative-tool-args');
+
+    // Case C: Aggregation route ccs-myrelay/gpt-6 while default provider is codex-official
+    const sAgg = hookSandbox();
+    const mockOfficial = await startMockCcSwitch((req, res) => {
+      if (req.url === '/status') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            running: true,
+            active_targets: [
+              {
+                app_type: 'codex',
+                provider_name: 'Codex Official',
+                provider_id: 'codex-official',
+                model: 'gpt-5.5',
+              },
+            ],
+          }),
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    sAgg.writeHome(
+      '.cc-switch/live-state.json',
+      JSON.stringify({
+        apps: {
+          codex: {
+            mode: 'proxy',
+            attached: true,
+            provider_id: 'codex-official',
+            provider_name: 'Codex Official',
+            model: 'gpt-5.5',
+            stack: { keys: { myrelay: 'relay-gpt6' } },
+          },
+        },
+      }),
+    );
+    const aggRes = await sAgg.runHook({
+      host: 'codex',
+      event: 'SessionStart',
+      stdin: { session_id: 'gpt6-agg', model: 'ccs-myrelay/gpt-6' },
+      env: { NBCL_CC_SWITCH_PORT: String(mockOfficial.port) },
+    });
+    expect(aggRes.code).toBe(0);
+    const aggCtx = String(aggRes.json?.hookSpecificOutput?.additionalContext ?? '');
+    expect(aggCtx).toContain('model profile "generic-external"');
+    expect(aggCtx).toContain('codex-apply-patch-format');
+    expect(aggCtx).toContain('conservative-tool-args');
+
+    // PreToolUse guardrail remains active on relay-hosted gpt-6
+    const aggBadPatch = await sAgg.runHook({
+      host: 'codex',
+      event: 'PreToolUse',
+      stdin: {
+        session_id: 'gpt6-agg',
+        model: 'ccs-myrelay/gpt-6',
+        tool_name: 'apply_patch',
+        tool_input: { command: 'invalid patch without begin header' },
+      },
+      env: { NBCL_CC_SWITCH_PORT: String(mockOfficial.port) },
+    });
+    expect(aggBadPatch.code).toBe(0);
+    expect(aggBadPatch.json.hookSpecificOutput.permissionDecision).toBe('deny');
+  });
 });

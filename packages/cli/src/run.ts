@@ -5,6 +5,7 @@ import {
   CODEX_NBCL_PROFILE_NAME,
   ensureCodexNbclProfile,
   findExecutableOnPath,
+  isOfficialUrl,
   isWindowsBatchShim,
   killProcessTree,
   mergeNoProxyEnv,
@@ -405,6 +406,7 @@ export async function runLaunch(argv: string[], ctx: RunLaunchContext): Promise<
       baseProfiles,
       resolved,
       requestedModel: target.detectedModel ?? profiles.config.model,
+      allowNativeSlug: !isOfficialUrl('codex', target.upstreamUrl),
     });
 
     const codexGatewayBaseUrl = `${gateway.url}/v1`;

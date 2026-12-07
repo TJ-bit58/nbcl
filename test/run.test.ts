@@ -656,6 +656,64 @@ req.end();
       expect(existsSync(join(s.homeDir, '.codex', 'nbcl.config.toml'))).toBe(true);
       expect(await probePortClosed(report.gatewayPort)).toBe(true);
     });
+
+    it('supports relay-hosted gpt-6 via nbcl run codex with ephemeral model_catalog_json and zero config.toml writes', async () => {
+      const s = sandbox();
+      const received: Array<{ path: string; model?: string }> = [];
+      const relayUpstream = await startSimpleMockServer((req, body, res) => {
+        const parsed = JSON.parse(body || '{}');
+        received.push({ path: req.url ?? '', model: parsed.model });
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ id: 'resp_gpt6_relay', via: 'gpt6-relay' }));
+      });
+
+      const codexHome = join(s.root, 'codex-gpt6-home');
+      mkdirSync(codexHome, { recursive: true });
+      const mainConfigPath = join(codexHome, 'config.toml');
+      const originalConfig = [
+        'model = "gpt-6"',
+        'model_provider = "my_relay"',
+        '',
+        '[model_providers.my_relay]',
+        'name = "External GPT Relay"',
+        `base_url = "${relayUpstream.url}/v1"`,
+        'wire_api = "responses"',
+        '',
+      ].join('\n');
+      writeFileSync(mainConfigPath, originalConfig, 'utf8');
+      const beforeBytes = readFileSync(mainConfigPath);
+
+      const binDir = join(s.root, 'bin');
+      const relayCodexScript = CODEX_GATEWAY_HOST_SCRIPT.replace(
+        "overrides['model_providers.custom.base_url']",
+        "overrides['model_providers.my_relay.base_url']",
+      ).replace(
+        'noProxyLower: process.env.no_proxy ?? null,',
+        `noProxyLower: process.env.no_proxy ?? null,
+          ephemeralCatalog: overrides['model_catalog_json'] ? JSON.parse(readFileSync(overrides['model_catalog_json'], 'utf8')) : null,`,
+      );
+      createMockHostBinary(binDir, 'codex', relayCodexScript);
+
+      const res = await s.nbclAsync(['run', 'codex'], {
+        PATH: binDir,
+        CODEX_HOME: codexHome,
+        MOCK_REQ_MODEL: 'gpt-6',
+      });
+      expect(res.code, `stderr: ${res.stderr}`).toBe(0);
+      const report = JSON.parse(res.stdout);
+      expect(report.httpStatus).toBe(200);
+      expect(report.httpBody.via).toBe('gpt6-relay');
+      expect(received).toEqual([{ path: '/v1/responses', model: 'gpt-6' }]);
+      expect(report.overrides['model_providers.my_relay.base_url']).toBe(`http://127.0.0.1:${report.gatewayPort}/v1`);
+      // Ephemeral catalog includes gpt-6 with safe function apply_patch and was cleaned up after exit
+      expect(report.overrides['model_catalog_json']).toBeTruthy();
+      expect(existsSync(report.overrides['model_catalog_json'])).toBe(false);
+      const gpt6Entry = report.ephemeralCatalog?.models?.find((m: any) => m.slug === 'gpt-6');
+      expect(gpt6Entry).toBeTruthy();
+      expect(gpt6Entry.apply_patch_tool_type).toBe('function');
+      expect(Buffer.compare(readFileSync(mainConfigPath), beforeBytes)).toBe(0);
+      expect(await probePortClosed(report.gatewayPort)).toBe(true);
+    });
   });
 
   describe('Concurrency, signal cleanup, and zero-secret redaction', () => {

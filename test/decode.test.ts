@@ -72,6 +72,28 @@ describe('ccs-* aggregation decoder and zero-secret metadata helpers (pure bound
         viaAggregation: true,
         hostPrefix: undefined,
       });
+
+      // Codex aggregation calling DSflash variants & relay-hosted gpt-6
+      expect(decodeModelId('ccs-opencode/deepseek-v4.1-flash')).toMatchObject({
+        canonical: 'deepseek-v4.1-flash',
+        providerKey: 'opencode',
+        viaAggregation: true,
+      });
+      expect(decodeModelId('ccs-opencode/deepseek-flash')).toMatchObject({
+        canonical: 'deepseek-flash',
+        providerKey: 'opencode',
+        viaAggregation: true,
+      });
+      expect(decodeModelId('ccs-opencode/DSflash')).toMatchObject({
+        canonical: 'DSflash',
+        providerKey: 'opencode',
+        viaAggregation: true,
+      });
+      expect(decodeModelId('ccs-myrelay/gpt-6')).toMatchObject({
+        canonical: 'gpt-6',
+        providerKey: 'myrelay',
+        viaAggregation: true,
+      });
     });
 
     it('handles plain model IDs, trailing context suffixes, tombstones, and malformed prefixes safely', () => {
@@ -154,6 +176,8 @@ describe('ccs-* aggregation decoder and zero-secret metadata helpers (pure bound
       expect(isNativeModelId('claude', 'opus')).toBe(true);
       expect(isNativeModelId('claude', 'deepseek-v4-pro')).toBe(false);
       expect(isNativeModelId('codex', 'gpt-5.5')).toBe(true);
+      expect(isNativeModelId('codex', 'gpt-6')).toBe(true);
+      expect(isNativeModelId('codex', 'gpt-6.2-sol')).toBe(true);
       expect(isNativeModelId('codex', 'o3-mini')).toBe(true);
       expect(isNativeModelId('codex', 'codex-mini-latest')).toBe(true);
       expect(isNativeModelId('codex', 'deepseek-v4-pro')).toBe(false);

@@ -37,6 +37,8 @@ export interface EnsureCodexNbclProfileOptions {
   baseProfiles: ProfileSet;
   resolved: Resolved;
   requestedModel?: string;
+  /** Allow generating an ephemeral catalog entry for native-named models (e.g. gpt-6) routed via an external relay. */
+  allowNativeSlug?: boolean;
 }
 
 export interface EnsureCodexNbclProfileResult {
@@ -164,7 +166,7 @@ export function ensureCodexNbclProfile(opts: EnsureCodexNbclProfileOptions): Ens
     : [];
   const inBaseCatalog = !reqSlug || baseModels.some((m) => m.slug === reqSlug);
   const ephemeralCatalog =
-    reqSlug && !inBaseCatalog && !isNativeModelId('codex', reqSlug)
+    reqSlug && !inBaseCatalog && (opts.allowNativeSlug === true || !isNativeModelId('codex', reqSlug))
       ? buildCodexModelCatalog(opts.baseProfiles, { slug: reqSlug, profile: opts.resolved.model })
       : undefined;
 

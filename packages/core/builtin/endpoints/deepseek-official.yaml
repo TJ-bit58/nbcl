@@ -35,6 +35,8 @@ model_overrides:
     aliases:
       - deepseek-flash
       - deepseek-v4-flash
+      - dsflash
+      - ds-flash
       - deepseek-v4-flash-vision-exp
       - deepseek-chat
       - deepseek-reasoner

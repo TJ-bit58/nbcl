@@ -619,21 +619,28 @@ export async function detectRuntimeModel(opts: DetectOptions): Promise<Detection
   });
 
   // Merge signals by priority: Tier 1 > Tier 2 > Tier 3 > Tier 4
-  const baseUrl = statusProbe?.target?.baseUrl ?? meta.baseUrl ?? liveState?.baseUrl;
   const hostConfiguredBaseUrl = meta.baseUrl;
   const providerKey = decoded.providerKey;
   const stackProviderId = providerKey ? liveState?.stackKeys[providerKey] : undefined;
-  const providerName =
-    statusProbe?.target?.providerName ??
-    matchedDesc?.providerName ??
-    meta.providerName ??
-    liveState?.providerName;
-  const providerId =
-    statusProbe?.target?.providerId ??
-    stackProviderId ??
-    liveState?.proxyRoute ??
-    liveState?.providerId ??
-    meta.providerId;
+
+  // In CC Switch aggregation mode (ccs-*), route identity comes from the aggregation prefix
+  // and stackKeys mapping rather than the host's default/non-stack target metadata.
+  const baseUrl = decoded.viaAggregation
+    ? (isLoopbackUrl(meta.baseUrl) ? meta.baseUrl : undefined)
+    : (statusProbe?.target?.baseUrl ?? meta.baseUrl ?? liveState?.baseUrl);
+  const providerName = decoded.viaAggregation
+    ? undefined
+    : (statusProbe?.target?.providerName ??
+      matchedDesc?.providerName ??
+      meta.providerName ??
+      liveState?.providerName);
+  const providerId = decoded.viaAggregation
+    ? (stackProviderId ?? providerKey)
+    : (statusProbe?.target?.providerId ??
+      stackProviderId ??
+      liveState?.proxyRoute ??
+      liveState?.providerId ??
+      meta.providerId);
 
   let chosenModel: string | undefined;
   let winningTier: 1 | 2 | 3 | 4 | null = null;
@@ -706,23 +713,24 @@ export async function detectRuntimeModel(opts: DetectOptions): Promise<Detection
 
   const officialProvider =
     isOfficialProviderName(opts.host, providerName) || isOfficialProviderName(opts.host, providerId);
-  const hasExternalRemoteBase =
-    !!baseUrl && !isLoopbackUrl(baseUrl) && !isOfficialUrl(opts.host, baseUrl);
+  const hasOfficialBase = !!baseUrl && isOfficialUrl(opts.host, baseUrl);
+  const hasExternalRemoteBase = !!baseUrl && !isLoopbackUrl(baseUrl) && !hasOfficialBase;
   const hasLoopbackBase = isLoopbackUrl(baseUrl);
-  const proxyViaStatus = statusProbe?.status === 'hit' && !officialProvider;
+  const proxyViaStatus = !decoded.viaAggregation && statusProbe?.status === 'hit' && !officialProvider;
   const proxyViaLiveState =
+    !decoded.viaAggregation &&
     !!liveState &&
     ((liveState.mode === 'proxy' && liveState.attached !== false) || !!liveState.proxyRoute) &&
     !officialProvider;
 
-  const confirmedExternal =
-    (decoded.viaAggregation && !officialProvider) ||
-    hasExternalRemoteBase ||
-    (hasLoopbackBase && !officialProvider) ||
-    proxyViaStatus ||
-    proxyViaLiveState ||
-    (!!providerName && !officialProvider) ||
-    (!!chosenModel && !isNativeModelId(opts.host, chosenModel));
+  const confirmedExternal = decoded.viaAggregation
+    ? !officialProvider || (!!chosenModel && !isNativeModelId(opts.host, chosenModel))
+    : hasExternalRemoteBase ||
+      (hasLoopbackBase && !officialProvider) ||
+      proxyViaStatus ||
+      proxyViaLiveState ||
+      ((!!providerName || !!providerId) && !officialProvider && !hasOfficialBase) ||
+      (!!chosenModel && !isNativeModelId(opts.host, chosenModel));
 
   // Branch 1: No signal at all -> silent Auto-Bypass + log
   if (!chosenModel && !confirmedExternal && !baseUrl && !providerName && !providerId) {
@@ -779,7 +787,7 @@ export async function detectRuntimeModel(opts: DetectOptions): Promise<Detection
   }
 
   // Branch 3 & 4: External model or endpoint -> resolve endpoint & known vs generic-external
-  const statusEndpoint = statusProbe?.target?.endpoint;
+  const statusEndpoint = decoded.viaAggregation ? undefined : statusProbe?.target?.endpoint;
   const knownEndpointSet = opts.knownEndpoints
     ? new Set(opts.knownEndpoints.map((e) => e.endpoint))
     : undefined;
@@ -802,7 +810,7 @@ export async function detectRuntimeModel(opts: DetectOptions): Promise<Detection
   const modelCatalogHit =
     !!chosenModel &&
     !chosenIsNative &&
-    (!opts.knownModelIds || opts.knownModelIds.has(chosenModel));
+    hasKnownModel(opts.knownModelIds, chosenModel);
 
   if (!modelCatalogHit) {
     return {
@@ -841,6 +849,17 @@ export async function detectRuntimeModel(opts: DetectOptions): Promise<Detection
     suggestProbe: false,
     tiers,
   };
+}
+
+function hasKnownModel(knownModelIds: ReadonlySet<string> | undefined, model: string): boolean {
+  if (!knownModelIds) return true;
+  if (knownModelIds.has(model)) return true;
+  const lower = model.toLowerCase();
+  if (knownModelIds.has(lower)) return true;
+  for (const id of knownModelIds) {
+    if (id.toLowerCase() === lower) return true;
+  }
+  return false;
 }
 
 /**

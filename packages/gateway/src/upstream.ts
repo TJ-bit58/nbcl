@@ -11,6 +11,7 @@ import {
   fetchCcSwitchStatusRaw,
   inferEndpointName,
   resolveCcSwitchPort,
+  resolveDetectedModelInput,
   sanitizeUrl,
   type HostId,
 } from '@nbcl/adapters';
@@ -167,7 +168,7 @@ export async function resolveGatewayUpstream(
         upstreamUrl: ccSwitchUrl,
         displayUpstreamUrl: ccSwitchUrl,
         endpoint: ep,
-        detectedModel: decodedMatchedModel ?? detected.canonicalModel ?? detected.rawModel,
+        detectedModel: decodedMatchedModel ?? resolveDetectedModelInput(detected) ?? detected.canonicalModel ?? detected.rawModel,
         source: `cc-switch 127.0.0.1:${ccPort} (chaining via local router)`,
       };
     }
@@ -194,7 +195,7 @@ export async function resolveGatewayUpstream(
       upstreamUrl: operational,
       displayUpstreamUrl: display,
       endpoint: ep,
-      detectedModel: detected.canonicalModel ?? detected.rawModel,
+      detectedModel: resolveDetectedModelInput(detected) ?? detected.canonicalModel ?? detected.rawModel,
       source: detected.hostBaseUrl
         ? `detected:${detected.source} (chaining via local router)`
         : `detected:${detected.source}`,

@@ -31,6 +31,8 @@ model_overrides:
     aliases:
       - deepseek-v4-flash
       - deepseek-flash
+      - dsflash
+      - ds-flash
     capabilities:
       tool_schema_strict: partial
       tool_choice_required: unsupported

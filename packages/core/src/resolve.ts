@@ -63,38 +63,48 @@ function materializeOverride(
 }
 
 function matchEndpointOverlay(onEndpoint: EndpointOverlay[], requestedModel: string): EndpointOverlay | undefined {
+  const lower = requestedModel.toLowerCase();
+
   // 1. Exact single-model overlay (no nested model_overrides) so user/project single-triple files always win.
   const exactSingle = onEndpoint.find(
-    (o) => o.model_id !== WILDCARD && o.model_id === requestedModel && Object.keys(o.model_overrides).length === 0,
+    (o) =>
+      o.model_id !== WILDCARD &&
+      o.model_id.toLowerCase() === lower &&
+      Object.keys(o.model_overrides).length === 0,
   );
   if (exactSingle) return exactSingle;
 
-  // 2. Exact model_overrides key match
+  // 2. Exact model_overrides key match (case-insensitive fallback)
   for (const o of onEndpoint) {
     const ov = o.model_overrides[requestedModel];
     if (ov) return materializeOverride(o, requestedModel, ov);
+    for (const [k, v] of Object.entries(o.model_overrides)) {
+      if (k.toLowerCase() === lower) return materializeOverride(o, requestedModel, v);
+    }
   }
 
-  // 3. model_overrides alias match
+  // 3. model_overrides alias match (case-insensitive)
   for (const o of onEndpoint) {
     for (const ov of Object.values(o.model_overrides)) {
-      if (ov.aliases.includes(requestedModel)) return materializeOverride(o, requestedModel, ov);
+      if (ov.aliases.some((a) => a.toLowerCase() === lower)) return materializeOverride(o, requestedModel, ov);
     }
   }
 
   // 4. Exact top-level model_id match (on an overlay that also carries unrelated model_overrides)
-  const exactTop = onEndpoint.find((o) => o.model_id !== WILDCARD && o.model_id === requestedModel);
+  const exactTop = onEndpoint.find((o) => o.model_id !== WILDCARD && o.model_id.toLowerCase() === lower);
   if (exactTop) return stripOverrides(exactTop);
 
   // 5. model_overrides canonical_model match
   for (const o of onEndpoint) {
     for (const [k, ov] of Object.entries(o.model_overrides)) {
-      if (ov.canonical_model === requestedModel) return materializeOverride(o, k, ov);
+      if (ov.canonical_model.toLowerCase() === lower) return materializeOverride(o, k, ov);
     }
   }
 
   // 6. Top-level canonical_model match
-  const byCanonical = onEndpoint.find((o) => o.canonical_model !== WILDCARD && o.canonical_model === requestedModel);
+  const byCanonical = onEndpoint.find(
+    (o) => o.canonical_model !== WILDCARD && o.canonical_model.toLowerCase() === lower,
+  );
   if (byCanonical) return stripOverrides(byCanonical);
 
   // 7. Endpoint-wide wildcard overlay
