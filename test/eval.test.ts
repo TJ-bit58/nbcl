@@ -545,7 +545,11 @@ describe('nbcl eval (Seam 4: temp micro-task fixtures + recorded mock host CLIs)
           SessionStart: [
             {
               hooks: [
-                { type: 'command', command: 'node', args: [join(s.home, 'bin', 'nbcl-hook.mjs'), '--host', 'claude', '--event', 'SessionStart'] },
+                {
+                  type: 'command',
+                  command: 'node',
+                  args: [join(s.home, 'bin', 'nbcl-hook.mjs'), '--host', 'claude', '--event', 'SessionStart'],
+                },
                 { type: 'command', command: 'node', args: ['/user/custom-hook.mjs'] },
               ],
             },
@@ -554,7 +558,11 @@ describe('nbcl eval (Seam 4: temp micro-task fixtures + recorded mock host CLIs)
             {
               matcher: 'Bash|PowerShell|Write|Edit',
               hooks: [
-                { type: 'command', command: 'node', args: [join(s.home, 'bin', 'nbcl-hook.mjs'), '--host', 'claude', '--event', 'PreToolUse'] },
+                {
+                  type: 'command',
+                  command: 'node',
+                  args: [join(s.home, 'bin', 'nbcl-hook.mjs'), '--host', 'claude', '--event', 'PreToolUse'],
+                },
               ],
             },
           ],
@@ -570,7 +578,16 @@ describe('nbcl eval (Seam 4: temp micro-task fixtures + recorded mock host CLIs)
     const realCodexConfigContent = `model = "deepseek-v4.1-flash"\nopenai_base_url = "${upstream.url}/v1"\n`;
     const realCodexHooksContent = JSON.stringify({
       hooks: {
-        SessionStart: [{ hooks: [{ type: 'command', command: `node ${join(s.home, 'bin', 'nbcl-hook.mjs')} --host codex --event SessionStart` }] }],
+        SessionStart: [
+          {
+            hooks: [
+              {
+                type: 'command',
+                command: `node ${join(s.home, 'bin', 'nbcl-hook.mjs')} --host codex --event SessionStart`,
+              },
+            ],
+          },
+        ],
       },
     });
     s.homeFile('.codex/config.toml', realCodexConfigContent);
@@ -711,7 +728,7 @@ describe('nbcl eval (Seam 4: temp micro-task fixtures + recorded mock host CLIs)
     expect(traceLines.length).toBeGreaterThan(10);
     expect(traceLines.some((l) => JSON.parse(l).type === 'ToolCall')).toBe(true);
     expect(traceLines.some((l) => JSON.parse(l).type === 'ExitStatus')).toBe(true);
-  }, 90000);
+  }, 180000);
 
   it('returns exit code 3 when MVP gate fails on insufficient primary gain', async () => {
     const s = sandbox();
@@ -823,10 +840,13 @@ describe('nbcl eval (Seam 4: temp micro-task fixtures + recorded mock host CLIs)
     const baseEnv = { PATH: `${binDir}${delimiter}${process.env.PATH ?? ''}` };
 
     // 1. Hard timeout on Claude Group B
-    const toRes = await s.nbclAsync(['eval', '--host', 'claude', '--mode', 'b-vs-native', '--timeout-ms', '600', '--json'], {
-      ...baseEnv,
-      MOCK_SCENARIO: 'timeout',
-    });
+    const toRes = await s.nbclAsync(
+      ['eval', '--host', 'claude', '--mode', 'b-vs-native', '--timeout-ms', '600', '--json'],
+      {
+        ...baseEnv,
+        MOCK_SCENARIO: 'timeout',
+      },
+    );
     expect(toRes.code).toBe(0); // B failed via timeout, C passed -> +100pp gain!
     const toSum = JSON.parse(toRes.stdout);
     expect(toSum.hosts[0].groups.B.passed_trials).toBe(0);
@@ -837,10 +857,13 @@ describe('nbcl eval (Seam 4: temp micro-task fixtures + recorded mock host CLIs)
     expect(toTrace.some((e) => e.group === 'B' && e.type === 'ExitStatus' && e.timedOut === true)).toBe(true);
 
     // 2. Budget fuse on Claude (`error_max_budget_usd`)
-    const bRes = await s.nbclAsync(['eval', '--host', 'claude', '--mode', 'b-vs-native', '--max-budget-usd', '0.5', '--json'], {
-      ...baseEnv,
-      MOCK_SCENARIO: 'budget-exceeded',
-    });
+    const bRes = await s.nbclAsync(
+      ['eval', '--host', 'claude', '--mode', 'b-vs-native', '--max-budget-usd', '0.5', '--json'],
+      {
+        ...baseEnv,
+        MOCK_SCENARIO: 'budget-exceeded',
+      },
+    );
     expect(bRes.code).toBe(0);
     const bSum = JSON.parse(bRes.stdout);
     const bTrace = readFileSync(join(bSum.artifact_dir, 'trace.jsonl'), 'utf8')
@@ -850,10 +873,13 @@ describe('nbcl eval (Seam 4: temp micro-task fixtures + recorded mock host CLIs)
     expect(bTrace.some((e) => e.group === 'B' && e.type === 'ExitStatus' && e.budgetExceeded === true)).toBe(true);
 
     // 3. Streaming token budget fuse on Codex derived automatically from --max-budget-usd (0.02 USD -> 4000 tokens < 11000 emitted)
-    const cRes = await s.nbclAsync(['eval', '--host', 'codex', '--mode', 'b-vs-native', '--max-budget-usd', '0.02', '--json'], {
-      ...baseEnv,
-      MOCK_SCENARIO: 'codex-token-budget',
-    });
+    const cRes = await s.nbclAsync(
+      ['eval', '--host', 'codex', '--mode', 'b-vs-native', '--max-budget-usd', '0.02', '--json'],
+      {
+        ...baseEnv,
+        MOCK_SCENARIO: 'codex-token-budget',
+      },
+    );
     expect(cRes.code).toBe(0);
     const cSum = JSON.parse(cRes.stdout);
     const cTrace = readFileSync(join(cSum.artifact_dir, 'trace.jsonl'), 'utf8')

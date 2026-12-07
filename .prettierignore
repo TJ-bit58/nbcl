@@ -1,0 +1,7 @@
+dist/
+node_modules/
+pnpm-lock.yaml
+packages/core/schemas/
+benchmarks/
+.scratch/
+.nbcl-eval/

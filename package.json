@@ -8,12 +8,17 @@
   "scripts": {
     "build": "pnpm -r build",
     "schemas:export": "pnpm --filter @nbcl/core build",
-    "typecheck": "pnpm -r exec tsc --noEmit -p tsconfig.json",
-    "test": "vitest run"
+    "typecheck": "node scripts/typecheck.mjs",
+    "test": "vitest run",
+    "check": "node scripts/check.mjs",
+    "prepare": "husky"
   },
   "devDependencies": {
     "@types/node": "^20.19.0",
     "ajv": "^8.20.0",
+    "husky": "^9.1.7",
+    "lint-staged": "^17.7.0",
+    "prettier": "^3.10.2",
     "typescript": "^5.6.0",
     "vitest": "^2.1.0",
     "yaml": "^2.9.1"

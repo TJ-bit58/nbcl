@@ -112,6 +112,21 @@ describe('Knowledge pack schemas & endpoint resolution (Seam 1)', () => {
     expect(byAlias.capabilities.tool_choice_required).toEqual({ status: 'unsupported', source: 'endpoint-overlay' });
     expect(ruleIds(byAlias)).toContain('conservative-tool-args');
 
+    // ModelProfile.aliases fallback matches canonical model_overrides without duplicating aliases in endpoint YAML
+    const byProfileAlias = s.json(['--model', 'alpha-2', '--endpoint', 'hub']);
+    expect(byProfileAlias.model.profile.id).toBe('alpha');
+    expect(byProfileAlias.endpoint).toMatchObject({
+      provider: 'hub',
+      endpoint: 'hub',
+      model_id: 'alpha-2',
+      canonical_model: 'alpha',
+      quirks: { requires_session: true, alpha_special: true },
+    });
+    expect(byProfileAlias.capabilities.tool_choice_required).toEqual({
+      status: 'unsupported',
+      source: 'endpoint-overlay',
+    });
+
     const wildcard = s.json(['--model', 'unknown-99', '--endpoint', 'hub']);
     expect(wildcard.model.profile.id).toBe('generic-external');
     expect(wildcard.endpoint.endpoint).toBe('hub');
@@ -146,10 +161,19 @@ describe('Knowledge pack schemas & endpoint resolution (Seam 1)', () => {
     expect(dsRelay.endpoint.canonical_model).toBe('deepseek');
     expect(dsRelay.diagnostics.join('\n')).toContain('Alias mapping: generic-relay/deepseek-flash -> deepseek');
 
-    // deepseek-flash, glm-5, kimi-k2.5 resolve to canonical profiles
+    // deepseek-flash, glm-5, kimi-k2.5 resolve to canonical profiles (and fall back cleanly on opencode-go)
     expect(s.json(['--model', 'deepseek-flash']).model.profile.id).toBe('deepseek');
     expect(s.json(['--model', 'glm-5']).model.profile.id).toBe('glm');
     expect(s.json(['--model', 'kimi-k2.5']).model.profile.id).toBe('kimi');
+    const glmOnOpencode = s.json(['--model', 'glm-5', '--endpoint', 'opencode-go']);
+    expect(glmOnOpencode.endpoint.model_id).toBe('glm-5');
+    expect(glmOnOpencode.capabilities.tool_choice_none).toEqual({ status: 'unsupported', source: 'endpoint-overlay' });
+    const kimiOnOpencode = s.json(['--model', 'kimi-k2.5', '--endpoint', 'opencode-go']);
+    expect(kimiOnOpencode.endpoint.model_id).toBe('kimi-k2.5');
+    expect(kimiOnOpencode.capabilities.temperature_control).toEqual({
+      status: 'unsupported',
+      source: 'endpoint-overlay',
+    });
   });
 });
 

@@ -8,7 +8,7 @@ const BIN = resolve(__dirname, '../packages/cli/dist/bin.js');
 const dirs: string[] = [];
 
 afterEach(() => {
-  while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true });
+  while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
 export interface Sandbox {

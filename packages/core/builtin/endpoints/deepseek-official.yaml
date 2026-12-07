@@ -32,14 +32,6 @@ sse_sanitization:
 model_overrides:
   deepseek-v4.1-flash:
     canonical_model: deepseek
-    aliases:
-      - deepseek-flash
-      - deepseek-v4-flash
-      - dsflash
-      - ds-flash
-      - deepseek-v4-flash-vision-exp
-      - deepseek-chat
-      - deepseek-reasoner
     capabilities:
       vision: supported
       deferred_tool_loading: supported

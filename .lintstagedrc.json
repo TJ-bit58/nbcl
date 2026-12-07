@@ -1,0 +1,3 @@
+{
+  "*.{ts,mts,mjs,js,json,yaml,yml}": "node ./node_modules/prettier/bin/prettier.cjs --ignore-unknown --write"
+}

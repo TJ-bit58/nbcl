@@ -62,15 +62,32 @@ function materializeOverride(
   };
 }
 
-function matchEndpointOverlay(onEndpoint: EndpointOverlay[], requestedModel: string): EndpointOverlay | undefined {
+function lookupModelProfileInMap(
+  models: ReadonlyMap<string, ModelProfile>,
+  id: string | undefined,
+): ModelProfile | undefined {
+  if (!id || id === WILDCARD) return undefined;
+  const direct = models.get(id);
+  if (direct) return direct;
+  const lower = id.toLowerCase();
+  for (const m of models.values()) {
+    if (m.id.toLowerCase() === lower || m.aliases.some((a) => a.toLowerCase() === lower)) {
+      return m;
+    }
+  }
+  return undefined;
+}
+
+function matchEndpointOverlay(
+  onEndpoint: EndpointOverlay[],
+  requestedModel: string,
+  models?: ReadonlyMap<string, ModelProfile>,
+): EndpointOverlay | undefined {
   const lower = requestedModel.toLowerCase();
 
   // 1. Exact single-model overlay (no nested model_overrides) so user/project single-triple files always win.
   const exactSingle = onEndpoint.find(
-    (o) =>
-      o.model_id !== WILDCARD &&
-      o.model_id.toLowerCase() === lower &&
-      Object.keys(o.model_overrides).length === 0,
+    (o) => o.model_id !== WILDCARD && o.model_id.toLowerCase() === lower && Object.keys(o.model_overrides).length === 0,
   );
   if (exactSingle) return exactSingle;
 
@@ -83,31 +100,47 @@ function matchEndpointOverlay(onEndpoint: EndpointOverlay[], requestedModel: str
     }
   }
 
-  // 3. model_overrides alias match (case-insensitive)
+  // 3. Explicit endpoint model_overrides alias match (case-insensitive)
   for (const o of onEndpoint) {
     for (const ov of Object.values(o.model_overrides)) {
       if (ov.aliases.some((a) => a.toLowerCase() === lower)) return materializeOverride(o, requestedModel, ov);
     }
   }
 
-  // 4. Exact top-level model_id match (on an overlay that also carries unrelated model_overrides)
+  // 4. Fallback via ModelProfile.aliases -> matching canonical model_overrides entry
+  const matchedProfile = models ? lookupModelProfileInMap(models, requestedModel) : undefined;
+  if (matchedProfile && matchedProfile.id.toLowerCase() !== lower) {
+    const canonicalLower = matchedProfile.id.toLowerCase();
+    for (const o of onEndpoint) {
+      for (const ov of Object.values(o.model_overrides)) {
+        if (ov.canonical_model.toLowerCase() === canonicalLower) {
+          return materializeOverride(o, requestedModel, ov);
+        }
+      }
+    }
+  }
+
+  // 5. Exact top-level model_id match (on an overlay that also carries unrelated model_overrides)
   const exactTop = onEndpoint.find((o) => o.model_id !== WILDCARD && o.model_id.toLowerCase() === lower);
   if (exactTop) return stripOverrides(exactTop);
 
-  // 5. model_overrides canonical_model match
+  // 6. model_overrides canonical_model match
   for (const o of onEndpoint) {
     for (const [k, ov] of Object.entries(o.model_overrides)) {
       if (ov.canonical_model.toLowerCase() === lower) return materializeOverride(o, k, ov);
     }
   }
 
-  // 6. Top-level canonical_model match
+  // 7. Top-level canonical_model match (direct or via ModelProfile.aliases)
+  const canonicalLower = matchedProfile ? matchedProfile.id.toLowerCase() : lower;
   const byCanonical = onEndpoint.find(
-    (o) => o.canonical_model !== WILDCARD && o.canonical_model.toLowerCase() === lower,
+    (o) =>
+      o.canonical_model !== WILDCARD &&
+      (o.canonical_model.toLowerCase() === lower || o.canonical_model.toLowerCase() === canonicalLower),
   );
   if (byCanonical) return stripOverrides(byCanonical);
 
-  // 7. Endpoint-wide wildcard overlay
+  // 8. Endpoint-wide wildcard overlay
   const wildcard = onEndpoint.find((o) => o.model_id === WILDCARD);
   if (wildcard) {
     return {
@@ -143,16 +176,7 @@ function urlHostname(raw: string | undefined): string | undefined {
 }
 
 function lookupModelProfile(set: ProfileSet, id: string | undefined): ModelProfile | undefined {
-  if (!id || id === WILDCARD) return undefined;
-  const direct = set.models.get(id);
-  if (direct) return direct;
-  const lower = id.toLowerCase();
-  for (const m of set.models.values()) {
-    if (m.id.toLowerCase() === lower || m.aliases.some((a) => a.toLowerCase() === lower)) {
-      return m;
-    }
-  }
-  return undefined;
+  return lookupModelProfileInMap(set.models, id);
 }
 
 function findMeasuredEntry(
@@ -172,9 +196,7 @@ function findMeasuredEntry(
   if (opts.baseUrl) {
     const normUrl = cleanHttpUrl(opts.baseUrl) ?? opts.baseUrl;
     const byUrlAndEp = byModel.filter(
-      (e) =>
-        (cleanHttpUrl(e.base_url) ?? e.base_url) === normUrl &&
-        (!opts.endpoint || e.endpoint === opts.endpoint),
+      (e) => (cleanHttpUrl(e.base_url) ?? e.base_url) === normUrl && (!opts.endpoint || e.endpoint === opts.endpoint),
     );
     const hit = pickLatest(byUrlAndEp);
     if (hit) return hit;
@@ -269,7 +291,10 @@ export function resolveProfiles(set: ProfileSet, cli: ResolveRequest): Resolved 
       diagnostics.push(`Model inferred from endpoint "${endpointName}": ${requestedModel}`);
     } else if (onEndpoint.length > 1 && !hasWildcard) {
       throw new ConfigError(
-        `Endpoint "${endpointName}" has several overlays; pass --model (one of: ${onEndpoint.map((o) => o.model_id).sort().join(', ')})`,
+        `Endpoint "${endpointName}" has several overlays; pass --model (one of: ${onEndpoint
+          .map((o) => o.model_id)
+          .sort()
+          .join(', ')})`,
       );
     }
   }
@@ -282,8 +307,11 @@ export function resolveProfiles(set: ProfileSet, cli: ResolveRequest): Resolved 
         `Unknown endpoint "${endpointName}". Known endpoints: ${[...new Set([...set.endpoints.values()].map((o) => o.endpoint))].sort().join(', ')}`,
       );
     }
-    overlay = matchEndpointOverlay(onEndpoint, requestedModel);
-    if (!overlay) diagnostics.push(`No overlay for model "${requestedModel}" on endpoint "${endpointName}"; using model profile only.`);
+    overlay = matchEndpointOverlay(onEndpoint, requestedModel, set.models);
+    if (!overlay)
+      diagnostics.push(
+        `No overlay for model "${requestedModel}" on endpoint "${endpointName}"; using model profile only.`,
+      );
   }
 
   const measured =
@@ -322,8 +350,11 @@ export function resolveProfiles(set: ProfileSet, cli: ResolveRequest): Resolved 
 
   if (overlay) {
     const mergedQuirks = measured?.quirks ? { ...overlay.quirks, ...measured.quirks } : overlay.quirks;
-    const resolvedCanonical =
-      measuredModel ? model.id : overlay.canonical_model === WILDCARD ? model.id : overlay.canonical_model;
+    const resolvedCanonical = measuredModel
+      ? model.id
+      : overlay.canonical_model === WILDCARD
+        ? model.id
+        : overlay.canonical_model;
     overlay = {
       ...overlay,
       canonical_model: resolvedCanonical,
