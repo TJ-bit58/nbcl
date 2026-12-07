@@ -1,7 +1,5 @@
-import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { existsSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { findExecutableOnPath, killProcessTree, spawnHostBinary } from '@nbcl/adapters';
 import { EXIT_RUNTIME, NbclError } from '@nbcl/core';
@@ -9,6 +7,7 @@ import {
   buildCodexBaseUrlOverrideArgs,
   buildCodexGroupBInvocation,
   buildCodexHeadlessArgs,
+  createClaudeCandidateIsolation,
   createClaudeGroupBIsolation,
   mergeLoopbackNoProxy,
 } from './isolation.js';
@@ -126,53 +125,38 @@ export async function executeHeadlessHost(opts: HeadlessRunOptions): Promise<Hea
       }
       command = binaryPath;
       const cleaned = cleanEnvForCandidate(opts.env);
-      if (opts.faultProxy) {
+      if (opts.host === 'claude') {
+        const iso = createClaudeCandidateIsolation(
+          cleaned,
+          opts.faultProxy ? { anthropicBaseUrl: opts.faultProxy.url } : undefined,
+        );
+        cleanups.push(() => iso.cleanup());
+        childEnv = iso.env;
+        args = buildClaudeHeadlessArgs(opts.task.prompt, opts.maxBudgetUsd);
+      } else if (opts.faultProxy) {
         const noProxy = mergeLoopbackNoProxy(cleaned);
-        if (opts.host === 'claude') {
-          const tempSettingsDir = join(tmpdir(), 'nbcl-eval-claude-native');
-          mkdirSync(tempSettingsDir, { recursive: true });
-          const tempSettingsPath = join(
-            tempSettingsDir,
-            `settings-${process.pid}-${randomBytes(6).toString('hex')}.json`,
-          );
-          writeFileSync(
-            tempSettingsPath,
-            JSON.stringify(
-              {
-                env: {
-                  ANTHROPIC_BASE_URL: opts.faultProxy.url,
-                  NO_PROXY: noProxy.value,
-                  no_proxy: noProxy.value,
-                },
-              },
-              null,
-              2,
-            ) + '\n',
-            { encoding: 'utf8', mode: 0o600 },
-          );
-          cleanups.push(() => rmSync(tempSettingsPath, { force: true }));
-          childEnv = { ...noProxy.env, ANTHROPIC_BASE_URL: opts.faultProxy.url };
-          args = ['--settings', tempSettingsPath, ...buildClaudeHeadlessArgs(opts.task.prompt, opts.maxBudgetUsd)];
-        } else {
-          const codexFaultUrl = `${opts.faultProxy.url}/v1`;
-          childEnv = { ...noProxy.env, OPENAI_BASE_URL: codexFaultUrl };
-          args = [
-            ...buildCodexBaseUrlOverrideArgs(opts.env, codexFaultUrl),
-            ...buildCodexHeadlessArgs(opts.sandboxDir, opts.task.prompt),
-          ];
-        }
+        const codexFaultUrl = `${opts.faultProxy.url}/v1`;
+        childEnv = { ...noProxy.env, OPENAI_BASE_URL: codexFaultUrl };
+        args = [
+          ...buildCodexBaseUrlOverrideArgs(opts.env, codexFaultUrl),
+          ...buildCodexHeadlessArgs(opts.sandboxDir, opts.task.prompt),
+        ];
       } else {
         childEnv = cleaned;
-        args =
-          opts.host === 'claude'
-            ? buildClaudeHeadlessArgs(opts.task.prompt, opts.maxBudgetUsd)
-            : buildCodexHeadlessArgs(opts.sandboxDir, opts.task.prompt);
+        args = buildCodexHeadlessArgs(opts.sandboxDir, opts.task.prompt);
       }
     } else {
       // C-gateway: chain through `nbcl run <host>` so the ephemeral 127.0.0.1:0 Thin Gateway is used
       const cliEntry = resolveNbclCliEntry(opts.cliEntryPath);
       command = process.execPath;
-      childEnv = cleanEnvForCandidate(opts.env);
+      const cleaned = cleanEnvForCandidate(opts.env);
+      if (opts.host === 'claude') {
+        const iso = createClaudeCandidateIsolation(cleaned);
+        cleanups.push(() => iso.cleanup());
+        childEnv = iso.env;
+      } else {
+        childEnv = cleaned;
+      }
       childEnv.NBCL_RUN_TIMEOUT_MS = String(opts.timeoutMs);
       if (opts.faultProxy) {
         childEnv.NBCL_GATEWAY_UPSTREAM = opts.faultProxy.url;

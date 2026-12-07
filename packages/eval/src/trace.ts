@@ -207,6 +207,43 @@ function previewText(text: string, maxLen = 400): string {
   return `${trimmed.slice(0, maxLen)}...`;
 }
 
+function extractClaudeModelUsage(raw: unknown): {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens?: number;
+  cacheCreationTokens?: number;
+} | undefined {
+  const map = asObject(raw);
+  if (!map) return undefined;
+  let baseInput = 0;
+  let output = 0;
+  let cacheRead = 0;
+  let cacheCreation = 0;
+  let sawAny = false;
+  for (const val of Object.values(map)) {
+    const entry = asObject(val);
+    if (!entry) continue;
+    const inp = typeof entry.inputTokens === 'number' ? entry.inputTokens : 0;
+    const out = typeof entry.outputTokens === 'number' ? entry.outputTokens : 0;
+    const cr = typeof entry.cacheReadInputTokens === 'number' ? entry.cacheReadInputTokens : 0;
+    const cc = typeof entry.cacheCreationInputTokens === 'number' ? entry.cacheCreationInputTokens : 0;
+    if (inp > 0 || out > 0 || cr > 0 || cc > 0) {
+      sawAny = true;
+      baseInput += inp;
+      output += out;
+      cacheRead += cr;
+      cacheCreation += cc;
+    }
+  }
+  if (!sawAny) return undefined;
+  return {
+    inputTokens: baseInput + cacheRead + cacheCreation,
+    outputTokens: output,
+    ...(cacheRead > 0 ? { cacheReadTokens: cacheRead } : {}),
+    ...(cacheCreation > 0 ? { cacheCreationTokens: cacheCreation } : {}),
+  };
+}
+
 /**
  * Extracts normalized usage numbers for a host.
  * - Anthropic (`claude`): `input_tokens` excludes `cache_read_input_tokens` and `cache_creation_input_tokens`,
@@ -421,7 +458,11 @@ function parseClaudeStreamJson(
                 ? obj.subtype
                 : 'claude result error';
       }
-      const usage = extractHostUsage(obj.usage, 'claude');
+      const rawUsage = extractHostUsage(obj.usage, 'claude');
+      const usage =
+        rawUsage && rawUsage.inputTokens + rawUsage.outputTokens > 0
+          ? rawUsage
+          : (extractClaudeModelUsage(obj.modelUsage) ?? rawUsage);
       const costUsd = typeof obj.total_cost_usd === 'number' ? obj.total_cost_usd : undefined;
       if (usage || costUsd !== undefined) {
         acc.events.push({

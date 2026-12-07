@@ -303,6 +303,33 @@ describe('Normalized Eval Trace parser & 4 core metrics (unit boundaries)', () =
     expect(computeRunTraceMetrics(trace).preCompletionVerified).toBe(true);
   });
 
+  it('falls back to Claude result.modelUsage camelCase counts when top-level result.usage is all zeros', () => {
+    const streamJson = [
+      JSON.stringify({
+        type: 'result',
+        subtype: 'error_max_budget_usd',
+        is_error: true,
+        total_cost_usd: 0.11,
+        usage: { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+        modelUsage: {
+          'deepseek-v4.1-flash[1m]': {
+            inputTokens: 21708,
+            outputTokens: 5,
+            cacheReadInputTokens: 640,
+            cacheCreationInputTokens: 0,
+            costUSD: 0.11,
+          },
+        },
+      }),
+    ].join('\n');
+
+    const trace = parseHostTrace({ host: 'claude', rawStdout: streamJson, exitCode: 1, durationMs: 9000 });
+    expect(trace.usage.inputTokens).toBe(22348);
+    expect(trace.usage.outputTokens).toBe(5);
+    expect(trace.usage.totalTokens).toBe(22353);
+    expect(trace.exitStatus.budgetExceeded).toBe(true);
+  });
+
   it('evaluates MVP gate conditions accurately (pass, primary-gain fail, regression fail, looping token-overhead fail, and small-task allowance)', () => {
     const makeTrial = (
       group: 'B' | 'C-native',
