@@ -2,6 +2,15 @@
   "name": "nbcl-workspace",
   "private": true,
   "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/TJ-bit58/nbcl.git"
+  },
+  "homepage": "https://github.com/TJ-bit58/nbcl#readme",
+  "bugs": {
+    "url": "https://github.com/TJ-bit58/nbcl/issues"
+  },
   "engines": {
     "node": ">=20.19.5"
   },
