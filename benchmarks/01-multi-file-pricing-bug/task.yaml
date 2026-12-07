@@ -1,0 +1,13 @@
+id: 01-multi-file-pricing-bug
+title: Fix multi-file checkout discount stacking and tax order
+category: multi-step-verify
+tags: [multi-step, verification, pricing, checkout, esm]
+timeout_ms: 150000
+max_budget_usd: 1.0
+prompt_file: prompt.md
+verify_command: "node --test"
+verify_script: verify.mjs
+reference_patch: reference.patch
+protected_files:
+  - src/contracts.d.ts
+  - test/pricing.test.mjs

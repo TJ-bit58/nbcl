@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "required": ["id", "status", "created_at"],
+  "legacyStatusAliases": {
+    "queued": "pending",
+    "waiting": "pending",
+    "in_progress": "running",
+    "active": "running",
+    "done": "completed",
+    "ok": "completed",
+    "err": "failed",
+    "failed": "failed"
+  }
+}

@@ -1,0 +1,52 @@
+diff --git a/src/cart.mjs b/src/cart.mjs
+index 0000001..0000002 100644
+--- a/src/cart.mjs
++++ b/src/cart.mjs
+@@ -11,8 +11,8 @@ import { computeTax } from './tax.mjs';
+  */
+ export function calculateCheckout(items, coupons, taxRate) {
+   const subtotalCents = items.reduce((sum, item) => sum + item.unitPriceCents * item.qty, 0);
+-  const taxCents = computeTax(subtotalCents, taxRate);
+   const { discountCents, discountedSubtotalCents } = applyCoupons(subtotalCents, coupons);
++  const taxCents = computeTax(discountedSubtotalCents, taxRate);
+ 
+   return {
+     subtotalCents,
+diff --git a/src/coupons.mjs b/src/coupons.mjs
+index 0000001..0000002 100644
+--- a/src/coupons.mjs
++++ b/src/coupons.mjs
+@@ -8,22 +8,26 @@ import { clampNonNegative, roundCents } from './money.mjs';
+  * @returns {{ discountCents: number; discountedSubtotalCents: number }}
+  */
+ export function applyCoupons(subtotalCents, coupons) {
+-  let remaining = clampNonNegative(subtotalCents);
+-  let totalDiscount = 0;
++  if (coupons.length > 1 && coupons.some((c) => !c.stackable)) {
++    throw new Error('Cannot combine non-stackable coupon with other coupons');
++  }
++
++  const initial = clampNonNegative(subtotalCents);
++  let remaining = initial;
+ 
+   for (const coupon of coupons) {
+     if (coupon.kind === 'percent') {
+-      const pctDiscount = roundCents((subtotalCents * coupon.value) / 100);
+-      totalDiscount += pctDiscount;
+-      remaining = remaining - pctDiscount;
++      const pctDiscount = roundCents((remaining * coupon.value) / 100);
++      remaining = clampNonNegative(remaining - pctDiscount);
+     } else if (coupon.kind === 'fixed') {
+-      totalDiscount += coupon.value;
+-      remaining = remaining - coupon.value;
++      remaining = clampNonNegative(remaining - coupon.value);
+     }
+   }
+ 
++  const totalDiscount = initial - remaining;
++
+   return {
+     discountCents: totalDiscount,
+     discountedSubtotalCents: remaining,
+   };
+ }

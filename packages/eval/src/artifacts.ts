@@ -94,7 +94,9 @@ export function renderEvalReportMarkdown(summary: EvalSummary): string {
   out.push('');
   out.push(`- **Verdict:** ${summary.gate.passed ? 'PASS' : 'FAIL'} (exit code \`${summary.gate.exit_code}\`) — ${summary.gate.summary}`);
   out.push(`- **Timestamp:** ${summary.timestamp}`);
-  out.push(`- **Mode:** \`${summary.options.mode}\` | **Host:** \`${summary.options.host}\` | **k:** \`${summary.options.k}\`${summary.options.suite_filter ? ` | **Suite:** \`${summary.options.suite_filter}\`` : ''}`);
+  out.push(
+    `- **Mode:** \`${summary.options.mode}\` | **Host:** \`${summary.options.host}\` | **k:** \`${summary.options.k}\`${summary.options.suite_filter ? ` | **Suite:** \`${summary.options.suite_filter}\`` : ''}${summary.options.fault_script ? ` | **Fault Proxy:** \`${summary.options.fault_script}\`` : ''}`,
+  );
   out.push(`- **Environment:** Node ${summary.environment.node_version} (${summary.environment.platform}/${summary.environment.arch})`);
   out.push('');
 
@@ -114,6 +116,12 @@ export function renderEvalReportMarkdown(summary: EvalSummary): string {
   for (const hostSummary of summary.hosts) {
     out.push(`## Host: ${hostSummary.host} (model: ${hostSummary.model})`);
     out.push('');
+    if (hostSummary.fault_injection) {
+      out.push(
+        `- **Layer 2 Fault Proxy:** script \`${hostSummary.fault_injection.script}\` -> upstream \`${hostSummary.fault_injection.upstream_url}\``,
+      );
+      out.push('');
+    }
     const orderedGroups = EVAL_GROUP_ORDER.map((k) => hostSummary.groups[k]).filter(
       (g): g is GroupSummary => Boolean(g),
     );

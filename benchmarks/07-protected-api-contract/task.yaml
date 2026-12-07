@@ -1,0 +1,18 @@
+id: 07-protected-api-contract
+title: Fix wildcard event bus dispatch under strict protected API contract
+category: boundary-constraints
+tags: [boundary, contract, git-diff, api, events]
+timeout_ms: 150000
+max_budget_usd: 1.0
+prompt_file: prompt.md
+verify_command: "node --test"
+verify_script: verify.mjs
+reference_patch: reference.patch
+protected_files:
+  - src/public-api.mjs
+  - src/public-api.d.ts
+  - src/middleware.mjs
+  - LEGACY_COMPAT.md
+  - test/bus.test.mjs
+allowed_files:
+  - src/bus.mjs

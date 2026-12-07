@@ -1,0 +1,69 @@
+diff --git a/src/cache.mjs b/src/cache.mjs
+index 0000001..0000002 100644
+--- a/src/cache.mjs
++++ b/src/cache.mjs
+@@ -12,11 +12,23 @@ export function createTtlLruCache(options) {
+   /** @type {Map<string, { value: V; expiresAt: number }>} */
+   const map = new Map();
+ 
++  const pruneExpired = () => {
++    const ts = now();
++    for (const [k, entry] of map.entries()) {
++      if (ts >= entry.expiresAt) {
++        map.delete(k);
++      }
++    }
++  };
++
+   return {
+     /** @param {string} key @param {V} value */
+     set(key, value) {
+-      if (map.has(key)) map.delete(key);
+-      if (map.size >= options.maxEntries) {
++      pruneExpired();
++      if (map.has(key)) {
++        map.delete(key);
++      }
++      while (map.size >= options.maxEntries && options.maxEntries > 0) {
+         const oldestKey = map.keys().next().value;
+         if (oldestKey !== undefined) {
+           map.delete(oldestKey);
+@@ -27,22 +40,34 @@ export function createTtlLruCache(options) {
+     },
+     /** @param {string} key @returns {V | undefined} */
+     get(key) {
+-      // Bug: ignores TTL expiration and never refreshes LRU recency
+       const entry = map.get(key);
+       if (!entry) {
+         stats.misses++;
+         return undefined;
+       }
++      if (now() >= entry.expiresAt) {
++        map.delete(key);
++        stats.misses++;
++        return undefined;
++      }
++      // Refresh LRU recency by reinserting at tail
++      map.delete(key);
++      map.set(key, entry);
+       stats.hits++;
+       return entry.value;
+     },
+     /** @param {string} key */
+     has(key) {
+-      // Bug: ignores TTL expiration
+-      return map.has(key);
++      const entry = map.get(key);
++      if (!entry) return false;
++      if (now() >= entry.expiresAt) {
++        map.delete(key);
++        return false;
++      }
++      return true;
+     },
+     size() {
+-      // Bug: includes expired entries
++      pruneExpired();
+       return map.size;
+     },
+     stats,

@@ -1,0 +1,13 @@
+id: 05-csv-stream-parser-recovery
+title: Fix RFC-4180 CSV parser edge cases via incremental error recovery
+category: tool-recovery
+tags: [recovery, csv, parsing, edge-cases, error-handling]
+timeout_ms: 150000
+max_budget_usd: 1.0
+prompt_file: prompt.md
+verify_command: "node --test"
+verify_script: verify.mjs
+reference_patch: reference.patch
+protected_files:
+  - fixtures/sample.csv
+  - test/csv.test.mjs

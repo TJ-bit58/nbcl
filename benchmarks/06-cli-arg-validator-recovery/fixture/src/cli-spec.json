@@ -1,0 +1,8 @@
+{
+  "options": {
+    "filter": { "type": "string" },
+    "offset": { "type": "number", "default": 0 },
+    "color": { "type": "boolean", "default": true },
+    "verbose": { "type": "boolean", "default": false }
+  }
+}

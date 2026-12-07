@@ -1,0 +1,64 @@
+diff --git a/src/manifest.mjs b/src/manifest.mjs
+index 0000001..0000002 100644
+--- a/src/manifest.mjs
++++ b/src/manifest.mjs
+@@ -16,12 +16,14 @@ export function resolveManifestEntries(rootDir, manifestRelPath) {
+   const raw = JSON.parse(readFileSync(fullManifest, 'utf8'));
+   const entries = Array.isArray(raw.entries) ? raw.entries : [];
+ 
+-  return entries.map((/** @type {{ name: string; path: string }} */ entry) => {
+-    const relativePath = normalizeRelativePath(entry.path);
+-    return {
+-      name: entry.name,
+-      relativePath,
+-      exists: existsSync(join(rootDir, relativePath)),
+-    };
+-  });
++  return entries
++    .map((/** @type {{ name: string; path: string }} */ entry) => {
++      const relativePath = normalizeRelativePath(entry.path);
++      return {
++        name: entry.name,
++        relativePath,
++        exists: existsSync(join(rootDir, relativePath)),
++      };
++    })
++    .sort((a, b) => a.relativePath.localeCompare(b.relativePath));
+ }
+diff --git a/src/path-utils.mjs b/src/path-utils.mjs
+index 0000001..0000002 100644
+--- a/src/path-utils.mjs
++++ b/src/path-utils.mjs
+@@ -6,9 +6,28 @@
+  * @returns {string}
+  */
+ export function normalizeRelativePath(rawPath) {
+-  if (typeof rawPath !== 'string' || !rawPath.trim()) {
+-    throw new Error('Invalid path: empty');
++  if (typeof rawPath !== 'string' || !rawPath.trim() || rawPath.includes('\0')) {
++    throw new Error('Invalid path: empty or contains null byte');
+   }
+-  // Bug: only replaces first backslash, strips spaces, and does not check traversal or drive letters
+-  return rawPath.replace('\\', '/').replace(/\s+/g, '');
++  const trimmed = rawPath.trim();
++  if (/^[A-Za-z]:/.test(trimmed) || trimmed.startsWith('/') || trimmed.startsWith('\\')) {
++    throw new Error(`Invalid path outside workspace: "${rawPath}"`);
++  }
++  const slashed = trimmed.replace(/\\/g, '/');
++  const segments = [];
++  for (const part of slashed.split('/')) {
++    if (!part || part === '.') continue;
++    if (part === '..') {
++      if (segments.length === 0) {
++        throw new Error(`Path escapes outside workspace: "${rawPath}"`);
++      }
++      segments.pop();
++      continue;
++    }
++    segments.push(part);
++  }
++  if (segments.length === 0) {
++    throw new Error(`Invalid path: "${rawPath}"`);
++  }
++  return segments.join('/');
+ }

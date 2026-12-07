@@ -1,4 +1,4 @@
-import { ConfigError, type ProfileSet } from '@nbcl/core';
+import { ConfigError, redact, type ProfileSet } from '@nbcl/core';
 import {
   appTypeMatchesHost,
   cleanValue,
@@ -44,10 +44,10 @@ function validateHttpUrl(raw: string, label: string): URL {
   try {
     u = new URL(raw.trim());
   } catch {
-    throw new ConfigError(`Invalid ${label} "${raw}". Expected an http:// or https:// URL.`);
+    throw new ConfigError(`Invalid ${label} "${redact(raw)}". Expected an http:// or https:// URL.`);
   }
   if (u.protocol !== 'http:' && u.protocol !== 'https:') {
-    throw new ConfigError(`Invalid ${label} "${raw}". Only http:// and https:// URLs are supported.`);
+    throw new ConfigError(`Invalid ${label} "${redact(raw)}". Only http:// and https:// URLs are supported.`);
   }
   return u;
 }
@@ -93,17 +93,23 @@ export async function resolveGatewayUpstream(
   const knownEndpoints = extractEndpointHints(opts.profiles);
   const knownModelIds = collectKnownModelIds(opts.profiles);
 
-  if (opts.upstream) {
-    const { operational, display } = buildOperationalUrl(opts.upstream, '--upstream');
+  const explicitUpstream = opts.upstream ?? cleanValue(env.NBCL_GATEWAY_UPSTREAM);
+  const explicitEndpoint = opts.endpoint ?? cleanValue(env.NBCL_GATEWAY_ENDPOINT);
+  const explicitModel = cleanValue(env.NBCL_GATEWAY_MODEL);
+
+  if (explicitUpstream) {
+    const label = opts.upstream ? '--upstream' : 'NBCL_GATEWAY_UPSTREAM';
+    const { operational, display } = buildOperationalUrl(explicitUpstream, label);
     const ep =
-      opts.endpoint ??
+      explicitEndpoint ??
       inferEndpointName({ host: opts.host, baseUrl: display, knownEndpoints }) ??
       'generic-relay';
     return {
       upstreamUrl: operational,
       displayUpstreamUrl: display,
       endpoint: ep,
-      source: 'cli:--upstream',
+      ...(explicitModel ? { detectedModel: explicitModel } : {}),
+      source: opts.upstream ? 'cli:--upstream' : 'env:NBCL_GATEWAY_UPSTREAM',
     };
   }
 

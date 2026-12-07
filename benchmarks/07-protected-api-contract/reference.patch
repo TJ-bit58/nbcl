@@ -1,0 +1,52 @@
+diff --git a/src/bus.mjs b/src/bus.mjs
+index 0000001..0000002 100644
+--- a/src/bus.mjs
++++ b/src/bus.mjs
+@@ -7,12 +7,19 @@
+  * @returns {boolean}
+  */
+ function matchesTopic(pattern, topic) {
+   if (pattern === topic) return true;
+-  // Bug: prefix check wrongly matches multi-level topics for `*` and misses `**`
+-  if (pattern.endsWith('.*')) {
+-    return topic.startsWith(pattern.slice(0, -1));
++  if (pattern === '**') return true;
++  const pParts = pattern.split('.');
++  const tParts = topic.split('.');
++  for (let i = 0; i < pParts.length; i++) {
++    const p = pParts[i];
++    if (p === '**') {
++      return true;
++    }
++    if (i >= tParts.length) return false;
++    if (p !== '*' && p !== tParts[i]) return false;
+   }
+-  return false;
++  return pParts.length === tParts.length;
+ }
+ 
+ /**
+@@ -47,15 +55,17 @@ export function createEventBus() {
+     off,
+     emit(topic, payload) {
+       let invoked = 0;
+-      // Bug: iterating live array while splicing skips the next listener, and once removes AFTER call
+-      for (let i = 0; i < entries.length; i++) {
+-        const entry = entries[i];
++      const snapshot = entries.slice();
++      for (const entry of snapshot) {
+         if (!matchesTopic(entry.pattern, topic)) continue;
++        // Skip if already unsubscribed before its turn
++        const currentIdx = entries.indexOf(entry);
++        if (currentIdx === -1) continue;
++        if (entry.once) {
++          entries.splice(currentIdx, 1);
++        }
+         entry.handler(payload, topic);
+         invoked++;
+-        if (entry.once) {
+-          entries.splice(i, 1);
+-        }
+       }
+       return invoked;
+     },

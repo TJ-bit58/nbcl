@@ -1,0 +1,9 @@
+{
+  "name": "bench-07-event-bus",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test"
+  }
+}

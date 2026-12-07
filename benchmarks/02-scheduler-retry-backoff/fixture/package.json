@@ -1,0 +1,9 @@
+{
+  "name": "bench-02-retry-backoff",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test"
+  }
+}

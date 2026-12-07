@@ -1,0 +1,41 @@
+diff --git a/src/backoff.mjs b/src/backoff.mjs
+index 0000001..0000002 100644
+--- a/src/backoff.mjs
++++ b/src/backoff.mjs
+@@ -8,6 +8,6 @@
+  */
+ export function computeBackoffMs(attempt, options) {
+   if (attempt < 1) throw new Error('attempt must be >= 1');
+-  const raw = options.baseDelayMs * Math.pow(options.factor, attempt);
+-  return Math.round(raw);
++  const raw = options.baseDelayMs * Math.pow(options.factor, attempt - 1);
++  return Math.min(options.maxDelayMs, Math.round(raw));
+ }
+diff --git a/src/runner.mjs b/src/runner.mjs
+index 0000001..0000002 100644
+--- a/src/runner.mjs
++++ b/src/runner.mjs
+@@ -12,15 +12,21 @@ const defaultSleep = (/** @type {number} */ ms) => new Promise((resolve) => setT
+  */
+ export async function runWithRetries(fn, options) {
+   const sleep = options.sleep ?? defaultSleep;
++  /** @type {unknown} */
++  let lastError;
+   for (let attempt = 1; attempt <= options.maxAttempts; attempt++) {
+     try {
+       return await fn();
+-    } catch {
++    } catch (err) {
++      lastError = err;
++      if (err && typeof err === 'object' && /** @type {{ retryable?: boolean }} */ (err).retryable === false) {
++        throw err;
++      }
+       if (attempt < options.maxAttempts) {
+         const delay = computeBackoffMs(attempt, options);
+         await sleep(delay);
+       }
+     }
+   }
+-  throw new Error('Max retries exceeded');
++  throw lastError;
+ }

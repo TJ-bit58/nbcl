@@ -1,0 +1,106 @@
+diff --git a/src/merge.mjs b/src/merge.mjs
+index 0000001..0000002 100644
+--- a/src/merge.mjs
++++ b/src/merge.mjs
+@@ -1,16 +1,37 @@
+ // @ts-check
+ 
++/**
++ * Checks whether a value is a plain record object (not null, not an array).
++ * @param {unknown} v
++ * @returns {v is Record<string, unknown>}
++ */
++function isPlainObject(v) {
++  return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
++}
++
+ /**
+  * Merges multiple configuration layers in precedence order (later wins).
+  * @param {...Record<string, unknown>} layers
+  * @returns {Record<string, unknown>}
+  */
+ export function deepMerge(...layers) {
+   /** @type {Record<string, unknown>} */
+   const out = {};
+   for (const layer of layers) {
+-    if (!layer || typeof layer !== 'object') continue;
+-    Object.assign(out, layer);
++    if (!isPlainObject(layer)) continue;
++    for (const [key, value] of Object.entries(layer)) {
++      if (value === undefined) continue;
++      const prev = out[key];
++      if (isPlainObject(prev) && isPlainObject(value)) {
++        out[key] = deepMerge(prev, value);
++      } else if (Array.isArray(value)) {
++        out[key] = [...value];
++      } else if (isPlainObject(value)) {
++        out[key] = deepMerge(value);
++      } else {
++        out[key] = value;
++      }
++    }
+   }
+   return out;
+ }
+diff --git a/src/parser.mjs b/src/parser.mjs
+index 0000001..0000002 100644
+--- a/src/parser.mjs
++++ b/src/parser.mjs
+@@ -1,5 +1,32 @@
+ // @ts-check
+ 
++/**
++ * Strips an inline `#` comment that appears outside single or double quotes.
++ * @param {string} raw
++ * @returns {string}
++ */
++function stripUnquotedComment(raw) {
++  /** @type {'"' | "'" | null} */
++  let quote = null;
++  for (let i = 0; i < raw.length; i++) {
++    const ch = raw[i];
++    if (quote) {
++      if (ch === '\\' && quote === '"') {
++        i++;
++        continue;
++      }
++      if (ch === quote) quote = null;
++      continue;
++    }
++    if (ch === '"' || ch === "'") {
++      quote = ch;
++    } else if (ch === '#') {
++      return raw.slice(0, i);
++    }
++  }
++  return raw;
++}
++
+ /**
+  * Parses KEY=VALUE lines into a string map.
+  * @param {string} text
+@@ -9,17 +35,17 @@ export function parseEnvText(text) {
+   /** @type {Record<string, string>} */
+   const result = {};
+   for (const rawLine of text.split(/\r?\n/)) {
+-    const noComment = rawLine.split('#')[0].trim();
+-    if (!noComment) continue;
+-    const eq = noComment.indexOf('=');
++    const trimmed = rawLine.trim();
++    if (!trimmed || trimmed.startsWith('#')) continue;
++    const eq = trimmed.indexOf('=');
+     if (eq <= 0) continue;
+-    const key = noComment.slice(0, eq).trim();
+-    let val = noComment.slice(eq + 1).trim();
+-    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
++    const key = trimmed.slice(0, eq).trim();
++    const rawVal = stripUnquotedComment(trimmed.slice(eq + 1)).trim();
++    let val = rawVal;
++    if (val.length >= 2 && ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'")))) {
+       val = val.slice(1, -1);
+     }
+-    if (!val) continue;
+     result[key] = val;
+   }
+   return result;
+ }

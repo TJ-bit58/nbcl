@@ -10,3 +10,5 @@ export * from './normalizer.js';
 export * from './upstream.js';
 export * from './server.js';
 export * from './mock-fault-server.js';
+export * from './fault-script.js';
+export * from './fault-injection-proxy.js';

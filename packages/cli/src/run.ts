@@ -7,6 +7,7 @@ import {
   findExecutableOnPath,
   isWindowsBatchShim,
   killProcessTree,
+  mergeNoProxyEnv,
   readClaudeSettingsNoProxy,
   resolveNbclHome,
   spawnHostBinary,
@@ -142,58 +143,7 @@ export function parseRunArgs(argv: string[]): ParsedRunArgs {
   };
 }
 
-/**
- * Safely merges `127.0.0.1` and `localhost` into both `NO_PROXY` and `no_proxy`
- * while preserving all existing user entries without case-insensitive duplicates.
- */
-export function mergeNoProxyEnv(
-  baseEnv: NodeJS.ProcessEnv,
-  extraExisting: readonly (string | undefined)[] = [],
-): { env: NodeJS.ProcessEnv; value: string } {
-  const seen = new Set<string>();
-  const items: string[] = [];
-
-  const addRaw = (raw: string | undefined): void => {
-    if (!raw) return;
-    for (const part of raw.split(',')) {
-      const trimmed = part.trim();
-      if (!trimmed) continue;
-      const lower = trimmed.toLowerCase();
-      if (seen.has(lower)) continue;
-      seen.add(lower);
-      items.push(trimmed);
-    }
-  };
-
-  // Preserve canonical order: NO_PROXY first, then no_proxy, then any mixed-case variants
-  addRaw(baseEnv.NO_PROXY);
-  addRaw(baseEnv.no_proxy);
-  for (const [k, v] of Object.entries(baseEnv)) {
-    if (/^no_proxy$/i.test(k) && k !== 'NO_PROXY' && k !== 'no_proxy') {
-      addRaw(v);
-    }
-  }
-  for (const extra of extraExisting) {
-    addRaw(extra);
-  }
-
-  for (const required of ['127.0.0.1', 'localhost']) {
-    if (!seen.has(required)) {
-      seen.add(required);
-      items.push(required);
-    }
-  }
-
-  const merged = items.join(',');
-  const nextEnv: NodeJS.ProcessEnv = {};
-  for (const [k, v] of Object.entries(baseEnv)) {
-    if (/^no_proxy$/i.test(k)) continue;
-    nextEnv[k] = v;
-  }
-  nextEnv.NO_PROXY = merged;
-  nextEnv.no_proxy = merged;
-  return { env: nextEnv, value: merged };
-}
+export { mergeNoProxyEnv };
 
 function signalExitCode(signal: NodeJS.Signals | null): number {
   if (signal === 'SIGINT') return 130;

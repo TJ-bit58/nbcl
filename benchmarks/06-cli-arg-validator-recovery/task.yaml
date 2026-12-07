@@ -1,0 +1,13 @@
+id: 06-cli-arg-validator-recovery
+title: Fix strict CLI flag parser for embedded equals, negative numbers, and negated booleans
+category: tool-recovery
+tags: [recovery, cli, validation, flags, parsing]
+timeout_ms: 150000
+max_budget_usd: 1.0
+prompt_file: prompt.md
+verify_command: "node --test"
+verify_script: verify.mjs
+reference_patch: reference.patch
+protected_files:
+  - src/cli-spec.json
+  - test/cli.test.mjs

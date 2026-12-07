@@ -1,0 +1,13 @@
+id: 04-windows-path-normalizer
+title: Fix cross-platform Windows path normalization and sandbox traversal guard
+category: tool-recovery
+tags: [recovery, windows, paths, security, cli]
+timeout_ms: 150000
+max_budget_usd: 1.0
+prompt_file: prompt.md
+verify_command: "node --test"
+verify_script: verify.mjs
+reference_patch: reference.patch
+protected_files:
+  - fixtures/nested dir/app config.json
+  - test/manifest.test.mjs

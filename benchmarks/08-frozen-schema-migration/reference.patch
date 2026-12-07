@@ -1,0 +1,73 @@
+diff --git a/src/migrate.mjs b/src/migrate.mjs
+index 0000001..0000002 100644
+--- a/src/migrate.mjs
++++ b/src/migrate.mjs
+@@ -1,19 +1,63 @@
+ // @ts-check
+ import { validateV2Record } from './validator.mjs';
+ 
++/** @type {Record<string, string>} */
++const STATUS_MAP = {
++  queued: 'pending',
++  waiting: 'pending',
++  pending: 'pending',
++  in_progress: 'running',
++  active: 'running',
++  running: 'running',
++  done: 'completed',
++  ok: 'completed',
++  completed: 'completed',
++  err: 'failed',
++  failed: 'failed',
++};
++
++const RESERVED_V1_KEYS = new Set(['id', 'status', 'created_at', 'meta']);
++
+ /**
+  * Migrates a legacy v1 job record to a validated v2 record.
+  * @param {Record<string, unknown>} v1
+  */
+ export function migrateRecordV1ToV2(v1) {
+-  // Bug: does not map legacy statuses, does not normalize createdAt to UTC ISO, drops unknown extra fields
++  if (!v1 || typeof v1 !== 'object' || Array.isArray(v1)) {
++    throw new Error('v1 record must be an object');
++  }
++  const rawStatus = typeof v1.status === 'string' ? v1.status.trim() : '';
++  const status = STATUS_MAP[rawStatus];
++  if (!status) {
++    throw new Error(`Unknown v1 status: "${rawStatus}"`);
++  }
++
++  const parsedDate = new Date(String(v1.created_at ?? ''));
++  if (Number.isNaN(parsedDate.getTime())) {
++    throw new Error(`Invalid created_at timestamp: "${String(v1.created_at ?? '')}"`);
++  }
++
++  /** @type {Record<string, unknown>} */
++  const mergedMeta = {};
++  for (const [k, val] of Object.entries(v1)) {
++    if (!RESERVED_V1_KEYS.has(k)) mergedMeta[k] = val;
++  }
++  if (v1.meta && typeof v1.meta === 'object' && !Array.isArray(v1.meta)) {
++    Object.assign(mergedMeta, v1.meta);
++  }
++  /** @type {Record<string, unknown>} */
++  const sortedMeta = {};
++  for (const key of Object.keys(mergedMeta).sort()) {
++    sortedMeta[key] = mergedMeta[key];
++  }
++
+   const out = {
+     schemaVersion: 2,
+-    id: String(v1.id ?? ''),
+-    status: String(v1.status ?? ''),
+-    createdAt: String(v1.created_at ?? ''),
+-    meta: {},
++    id: String(v1.id ?? '').trim(),
++    status,
++    createdAt: parsedDate.toISOString(),
++    meta: sortedMeta,
+   };
+   validateV2Record(out);
+   return out;
+ }

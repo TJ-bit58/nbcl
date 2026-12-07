@@ -23,6 +23,7 @@ export const BenchmarkTaskYamlSchema = z
     prompt_file: z.string().min(1).optional(),
     verify_command: z.string().min(1).optional(),
     verify_script: z.string().min(1).optional(),
+    reference_patch: z.string().min(1).optional(),
     protected_files: z.array(z.string().min(1)).default([]),
     allowed_files: z.array(z.string().min(1)).optional(),
   })
@@ -116,6 +117,19 @@ function parseTaskYamlFile(taskDir: string, folderName: string): BenchmarkTask {
     }
   }
 
+  let referencePatchAbs: string | undefined;
+  if (data.reference_patch) {
+    referencePatchAbs = resolve(taskDir, data.reference_patch);
+    if (!existsSync(referencePatchAbs)) {
+      throw new ConfigError(`Benchmark task "${id}" reference_patch not found: ${referencePatchAbs}`);
+    }
+  } else {
+    const defaultPatch = join(taskDir, 'reference.patch');
+    if (existsSync(defaultPatch)) {
+      referencePatchAbs = defaultPatch;
+    }
+  }
+
   const fixtureDir = join(taskDir, 'fixture');
   if (!existsSync(fixtureDir) || !statSync(fixtureDir).isDirectory()) {
     throw new ConfigError(`Benchmark task "${id}" is missing fixture directory: ${fixtureDir}`);
@@ -133,6 +147,7 @@ function parseTaskYamlFile(taskDir: string, folderName: string): BenchmarkTask {
     prompt,
     verify_command: data.verify_command,
     verify_script: verifyScriptAbs,
+    reference_patch: referencePatchAbs,
     protected_files: data.protected_files.map(normalizePosixPath),
     allowed_files: data.allowed_files?.map(normalizePosixPath),
     fixtureDir,

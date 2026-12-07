@@ -1,4 +1,5 @@
 import type { HostId, HostSelection } from '@nbcl/adapters';
+import type { FaultKind } from '@nbcl/gateway';
 
 export type EvalHost = HostId;
 export type EvalHostSelection = HostSelection;
@@ -103,6 +104,7 @@ export interface BenchmarkTask {
   prompt: string;
   verify_command?: string;
   verify_script?: string;
+  reference_patch?: string;
   protected_files: string[];
   allowed_files?: string[];
   fixtureDir: string;
@@ -238,12 +240,19 @@ export interface PromptManifestDigest {
   rules_count: number;
 }
 
+export interface HostFaultInjectionSummary {
+  script: string;
+  upstream_url: string;
+  by_group: Partial<Record<EvalGroup, Record<FaultKind, number>>>;
+}
+
 export interface HostEvalSummary {
   host: EvalHost;
   model: string;
   endpoint: string | null;
   prompt_manifest_hash: string;
   addendum_tokens: number;
+  fault_injection?: HostFaultInjectionSummary;
   groups: Partial<Record<EvalGroup, GroupSummary>>;
   comparisons: ComparisonReport[];
 }
@@ -258,6 +267,7 @@ export interface EvalSummary {
     mode: EvalMode;
     k: EvalK;
     suite_filter: string | null;
+    fault_script: string | null;
     timeout_ms_override: number | null;
     max_budget_usd_override: number | null;
   };

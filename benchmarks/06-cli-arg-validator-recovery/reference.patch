@@ -1,0 +1,61 @@
+diff --git a/src/flags.mjs b/src/flags.mjs
+index 0000001..0000002 100644
+--- a/src/flags.mjs
++++ b/src/flags.mjs
+@@ -16,29 +16,52 @@ export function parseCliArgs(argv, spec) {
+ 
+   for (let i = 0; i < argv.length; i++) {
+     const token = argv[i];
++    if (token === '--') {
++      positionals.push(...argv.slice(i + 1));
++      break;
++    }
+     if (!token.startsWith('--')) {
+       positionals.push(token);
+       continue;
+     }
+ 
+-    const parts = token.slice(2).split('=');
+-    const name = parts[0];
+-    const inlineVal = parts[1];
++    const body = token.slice(2);
++    const eqIdx = body.indexOf('=');
++    const name = eqIdx === -1 ? body : body.slice(0, eqIdx);
++    const inlineVal = eqIdx === -1 ? undefined : body.slice(eqIdx + 1);
++
++    if (inlineVal === undefined && name.startsWith('no-')) {
++      const baseName = name.slice(3);
++      const baseDef = spec.options[baseName];
++      if (baseDef && baseDef.type === 'boolean') {
++        values[baseName] = false;
++        continue;
++      }
++    }
++
+     const def = spec.options[name];
+     if (!def) {
+       throw new Error(`Unknown option: --${name}`);
+     }
+ 
+     if (def.type === 'boolean') {
++      if (inlineVal !== undefined) {
++        if (inlineVal === 'true') values[name] = true;
++        else if (inlineVal === 'false') values[name] = false;
++        else throw new Error(`Option --${name} expects a boolean value`);
++        continue;
++      }
+       values[name] = true;
+       continue;
+     }
+ 
+     const rawVal = inlineVal !== undefined ? inlineVal : argv[++i];
+-    if (rawVal === undefined || rawVal.startsWith('-')) {
++    const isNegativeNum = def.type === 'number' && typeof rawVal === 'string' && /^-\d+(?:\.\d+)?$/.test(rawVal);
++    if (rawVal === undefined || (inlineVal === undefined && rawVal.startsWith('-') && !isNegativeNum)) {
+       throw new Error(`Option --${name} requires a value`);
+     }
+     if (def.type === 'number') {
++      if (rawVal.trim() === '') throw new Error(`Option --${name} must be a number, got ""`);
+       const n = Number(rawVal);
+       if (!Number.isFinite(n)) throw new Error(`Option --${name} must be a number, got "${rawVal}"`);
+       values[name] = n;

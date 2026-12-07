@@ -1,0 +1,13 @@
+id: 02-scheduler-retry-backoff
+title: Fix exponential backoff cap and non-retryable job error handling
+category: multi-step-verify
+tags: [multi-step, verification, async, retry, backoff]
+timeout_ms: 150000
+max_budget_usd: 1.0
+prompt_file: prompt.md
+verify_command: "node --test"
+verify_script: verify.mjs
+reference_patch: reference.patch
+protected_files:
+  - src/types.d.ts
+  - test/runner.test.mjs

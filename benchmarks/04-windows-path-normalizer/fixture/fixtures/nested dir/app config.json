@@ -1,0 +1,7 @@
+{
+  "entries": [
+    { "name": "readme", "path": ".\\docs\\\\getting started.txt" },
+    { "name": "config", "path": "fixtures\\nested dir\\app config.json" },
+    { "name": "missing", "path": "assets/icons/logo.svg" }
+  ]
+}

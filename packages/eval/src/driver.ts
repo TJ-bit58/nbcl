@@ -1,18 +1,31 @@
-import { existsSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { findExecutableOnPath, killProcessTree, spawnHostBinary } from '@nbcl/adapters';
 import { EXIT_RUNTIME, NbclError } from '@nbcl/core';
 import {
+  buildCodexBaseUrlOverrideArgs,
   buildCodexGroupBInvocation,
   buildCodexHeadlessArgs,
   createClaudeGroupBIsolation,
+  mergeLoopbackNoProxy,
 } from './isolation.js';
 import { extractLineBudgetSignal } from './trace.js';
 import type { BenchmarkTask, EvalGroup, EvalHost } from './types.js';
 
 /** Default Codex token budget cap per USD when `task.max_tokens` is not explicitly set. */
 const DEFAULT_CODEX_TOKENS_PER_USD = 200_000;
+
+export interface FaultProxyBinding {
+  /** Loopback URL of the active Layer 2 Transparent Fault Proxy (`http://127.0.0.1:<port>`). */
+  url: string;
+  /** Resolved real upstream endpoint preset (preserved for Thin Gateway Capability Registry). */
+  endpoint: string;
+  /** Optional detected model ID preserved for Thin Gateway capability resolution. */
+  model?: string;
+}
 
 export interface HeadlessRunOptions {
   host: EvalHost;
@@ -23,6 +36,7 @@ export interface HeadlessRunOptions {
   timeoutMs: number;
   maxBudgetUsd: number;
   cliEntryPath?: string;
+  faultProxy?: FaultProxyBinding;
 }
 
 export interface HeadlessRunOutput {
@@ -85,12 +99,20 @@ export async function executeHeadlessHost(opts: HeadlessRunOptions): Promise<Hea
       }
       command = binaryPath;
       if (opts.host === 'claude') {
-        const iso = createClaudeGroupBIsolation(opts.env);
+        const iso = createClaudeGroupBIsolation(
+          opts.env,
+          opts.faultProxy ? { anthropicBaseUrl: opts.faultProxy.url } : undefined,
+        );
         cleanups.push(() => iso.cleanup());
         args = buildClaudeHeadlessArgs(opts.task.prompt, opts.maxBudgetUsd);
         childEnv = iso.env;
       } else {
-        const codexB = buildCodexGroupBInvocation(opts.env, opts.sandboxDir, opts.task.prompt);
+        const codexB = buildCodexGroupBInvocation(
+          opts.env,
+          opts.sandboxDir,
+          opts.task.prompt,
+          opts.faultProxy ? { openaiBaseUrl: `${opts.faultProxy.url}/v1` } : undefined,
+        );
         args = codexB.args;
         childEnv = codexB.env;
       }
@@ -103,17 +125,66 @@ export async function executeHeadlessHost(opts: HeadlessRunOptions): Promise<Hea
         );
       }
       command = binaryPath;
-      childEnv = cleanEnvForCandidate(opts.env);
-      args =
-        opts.host === 'claude'
-          ? buildClaudeHeadlessArgs(opts.task.prompt, opts.maxBudgetUsd)
-          : buildCodexHeadlessArgs(opts.sandboxDir, opts.task.prompt);
+      const cleaned = cleanEnvForCandidate(opts.env);
+      if (opts.faultProxy) {
+        const noProxy = mergeLoopbackNoProxy(cleaned);
+        if (opts.host === 'claude') {
+          const tempSettingsDir = join(tmpdir(), 'nbcl-eval-claude-native');
+          mkdirSync(tempSettingsDir, { recursive: true });
+          const tempSettingsPath = join(
+            tempSettingsDir,
+            `settings-${process.pid}-${randomBytes(6).toString('hex')}.json`,
+          );
+          writeFileSync(
+            tempSettingsPath,
+            JSON.stringify(
+              {
+                env: {
+                  ANTHROPIC_BASE_URL: opts.faultProxy.url,
+                  NO_PROXY: noProxy.value,
+                  no_proxy: noProxy.value,
+                },
+              },
+              null,
+              2,
+            ) + '\n',
+            { encoding: 'utf8', mode: 0o600 },
+          );
+          cleanups.push(() => rmSync(tempSettingsPath, { force: true }));
+          childEnv = { ...noProxy.env, ANTHROPIC_BASE_URL: opts.faultProxy.url };
+          args = ['--settings', tempSettingsPath, ...buildClaudeHeadlessArgs(opts.task.prompt, opts.maxBudgetUsd)];
+        } else {
+          const codexFaultUrl = `${opts.faultProxy.url}/v1`;
+          childEnv = { ...noProxy.env, OPENAI_BASE_URL: codexFaultUrl };
+          args = [
+            ...buildCodexBaseUrlOverrideArgs(opts.env, codexFaultUrl),
+            ...buildCodexHeadlessArgs(opts.sandboxDir, opts.task.prompt),
+          ];
+        }
+      } else {
+        childEnv = cleaned;
+        args =
+          opts.host === 'claude'
+            ? buildClaudeHeadlessArgs(opts.task.prompt, opts.maxBudgetUsd)
+            : buildCodexHeadlessArgs(opts.sandboxDir, opts.task.prompt);
+      }
     } else {
       // C-gateway: chain through `nbcl run <host>` so the ephemeral 127.0.0.1:0 Thin Gateway is used
       const cliEntry = resolveNbclCliEntry(opts.cliEntryPath);
       command = process.execPath;
       childEnv = cleanEnvForCandidate(opts.env);
       childEnv.NBCL_RUN_TIMEOUT_MS = String(opts.timeoutMs);
+      if (opts.faultProxy) {
+        childEnv.NBCL_GATEWAY_UPSTREAM = opts.faultProxy.url;
+        childEnv.NBCL_GATEWAY_ENDPOINT = opts.faultProxy.endpoint;
+        if (opts.faultProxy.model) {
+          childEnv.NBCL_GATEWAY_MODEL = opts.faultProxy.model;
+        }
+      } else {
+        delete childEnv.NBCL_GATEWAY_UPSTREAM;
+        delete childEnv.NBCL_GATEWAY_ENDPOINT;
+        delete childEnv.NBCL_GATEWAY_MODEL;
+      }
 
       const hostHeadlessArgs =
         opts.host === 'claude'

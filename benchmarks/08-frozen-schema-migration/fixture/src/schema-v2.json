@@ -1,0 +1,5 @@
+{
+  "version": 2,
+  "required": ["schemaVersion", "id", "status", "createdAt", "meta"],
+  "allowedStatuses": ["pending", "running", "completed", "failed"]
+}

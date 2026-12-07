@@ -24,6 +24,9 @@ Options:
                                      Comparison mode (default: b-vs-native)
   --k <1|3>                          Trials per task: 1 (dev fast) or 3 (release gate) (default: 1)
   --suite <filter>                   Filter by task id/category/tag (comma-separated) or suite path
+  --fault <preset|file>              Enable Layer 2 Transparent Fault Injection Proxy for b-vs-gateway/all
+                                     (presets: relay-default, missing-reasoning, sparse-indices,
+                                     malformed-tool-json, http200-fake-error, premature-eof, all, or JSON/YAML file)
   --timeout-ms <ms>                  Override per-task hard timeout in milliseconds
   --max-budget-usd <usd>             Override per-task budget fuse in USD
   --json                             Machine-readable JSON output
@@ -52,6 +55,7 @@ export function parseEvalArgs(argv: string[]) {
         mode: { type: 'string' },
         k: { type: 'string' },
         suite: { type: 'string' },
+        fault: { type: 'string' },
         'timeout-ms': { type: 'string' },
         'max-budget-usd': { type: 'string' },
         json: { type: 'boolean' },
@@ -105,7 +109,9 @@ export function renderEvalText(summary: EvalSummary, color: boolean): string {
   const out: string[] = [];
   out.push(h('NBCL eval'), '');
   out.push(`Run ID:    ${toAscii(summary.run_id)}`);
-  out.push(`Mode:      ${summary.options.mode} | Host: ${summary.options.host} | k=${summary.options.k}`);
+  out.push(
+    `Mode:      ${summary.options.mode} | Host: ${summary.options.host} | k=${summary.options.k}${summary.options.fault_script ? ` | Fault: ${toAscii(summary.options.fault_script)}` : ''}`,
+  );
   out.push(`Artifacts: ${toAscii(summary.artifact_dir)}`);
   out.push(`Gate:      ${summary.gate.passed ? 'PASS' : 'FAIL'} (exit ${summary.gate.exit_code}) - ${toAscii(summary.gate.summary)}`);
   out.push('');
@@ -196,6 +202,7 @@ export async function runEvalCommand(
     mode,
     k,
     suiteFilter: v.suite,
+    faultSpec: v.fault,
     timeoutMsOverride,
     maxBudgetUsdOverride,
     cwd: ctx.cwd,
