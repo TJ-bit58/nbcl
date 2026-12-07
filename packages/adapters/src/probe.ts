@@ -341,7 +341,7 @@ export function resolveProtocolAndRequestUrl(
 ): { protocol: ProbeProtocol; requestUrl: string } {
   const u = new URL(sanitizedBaseUrl);
   const path = u.pathname.replace(/\/+$/, '');
-  const isOpencode = isOpencodeUrl(sanitizedBaseUrl);
+  const isOpencodeInference = isOpencodeUrl(sanitizedBaseUrl) && /^\/inference(\/|$)/i.test(path);
 
   if (host === 'claude') {
     let targetPath: string;
@@ -351,7 +351,7 @@ export function resolveProtocolAndRequestUrl(
       targetPath = `${path}/messages`;
     } else if (path.endsWith('/anthropic')) {
       targetPath = `${path}/v1/messages`;
-    } else if (isOpencode && !path.includes('/anthropic')) {
+    } else if (isOpencodeInference && !path.includes('/anthropic')) {
       targetPath = `${path}/anthropic/v1/messages`;
     } else {
       targetPath = `${path}/v1/messages`;
@@ -368,7 +368,7 @@ export function resolveProtocolAndRequestUrl(
     targetPath = path;
   } else if (path.endsWith('/v1')) {
     targetPath = `${path}/responses`;
-  } else if (isOpencode && !path.includes('/openai')) {
+  } else if (isOpencodeInference && !path.includes('/openai')) {
     targetPath = `${path}/openai/v1/responses`;
   } else {
     targetPath = `${path}/v1/responses`;

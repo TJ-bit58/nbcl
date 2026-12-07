@@ -146,6 +146,39 @@ describe('nbcl probe (Seam 1: CLI subprocess + local mock upstream)', () => {
       expect(existsSync(join(s.home, 'capabilities.local.yaml'))).toBe(false);
     });
 
+    it('resolves opencode.ai/zen/go directly to /v1/messages while keeping /anthropic/v1/messages for opencode.ai/inference/go', async () => {
+      const s = sandbox();
+      const zenClaude = await s.nbclAsync([
+        'probe',
+        '--host',
+        'claude',
+        '--endpoint',
+        'https://opencode.ai/zen/go',
+        '--model',
+        'deepseek-v4.1-flash',
+        '--dry-run',
+        '--json',
+      ]);
+      expect(zenClaude.code).toBe(0);
+      expect(JSON.parse(zenClaude.stdout).target.request_url).toBe('https://opencode.ai/zen/go/v1/messages');
+
+      const infClaude = await s.nbclAsync([
+        'probe',
+        '--host',
+        'claude',
+        '--endpoint',
+        'https://opencode.ai/inference/go',
+        '--model',
+        'deepseek-v4.1-flash',
+        '--dry-run',
+        '--json',
+      ]);
+      expect(infClaude.code).toBe(0);
+      expect(JSON.parse(infClaude.stdout).target.request_url).toBe(
+        'https://opencode.ai/inference/go/anthropic/v1/messages',
+      );
+    });
+
     it('never triggers background probing when running nbcl explain on an unprobed external endpoint', async () => {
       const mock = await startMockServer((_req, res) => {
         sendJson(res, 500, { error: { message: 'explain must never call upstream' } });
